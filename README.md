@@ -1,0 +1,51 @@
+# Fairway course data
+
+Static golf course data for the Fairway app, built from
+[OpenStreetMap](https://www.openstreetmap.org) (issue #4). The app reads it
+first, so searches and imports don't hit the volunteer-run Nominatim and
+Overpass servers for every user.
+
+## Files
+
+| Path | What |
+|---|---|
+| `index.json` | Every course in the covered regions: `[type, id, name, lat, lon, holes]`. `holes` = distinct numbered holes the app can use; 0 = outline only. |
+| `courses/<type>/<id>.json` | One course's outline plus its holes, greens, tees and fairways, in Overpass JSON. Only for courses with holes. |
+| `LICENSE.txt` | ODbL notice. |
+
+Each course file holds exactly what the app's own Overpass query keeps for that
+course (same boundary and distance rules as `OSMImporter.importCourse`), so the
+app builds it with its existing code.
+
+## Building
+
+```sh
+python3 build.py                 # all regions in regions.json
+python3 build.py HK DO MX-ROO    # just these, for testing
+python3 -m http.server 8765 -d site
+```
+
+Then launch the app (Debug) with `-courseDataURL http://127.0.0.1:8765/`.
+
+One Overpass query per region, 5 s apart, retried with back-off when the
+server is busy. `.github/workflows/build.yml` runs it weekly and deploys to
+GitHub Pages.
+
+## Regions
+
+`regions.json`: the 50 US states and DC, the Caribbean islands and Bermuda,
+Quintana Roo (Cancún, Riviera Maya) and Hong Kong. Add a region with an
+Overpass area filter, such as `area["ISO3166-1"="CA"]`.
+
+## Fixing a course
+
+Course gaps are fixed in OpenStreetMap itself (the iD editor at
+openstreetmap.org): trace each hole as a line from tee to green tagged
+`golf=hole` with `ref=<number>` and `par=<n>`, plus `golf=green` and `golf=tee`
+areas. The next weekly build picks it up.
+
+## License
+
+Data © OpenStreetMap contributors, available under the
+[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). The
+hosted files stay under the ODbL.

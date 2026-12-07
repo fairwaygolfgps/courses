@@ -1,0 +1,59 @@
+# Rebuilds Fairway's hosted course data from OpenStreetMap every week and
+# publishes it with GitHub Pages. Nothing is committed: each run deploys a
+# fresh site, so the repo history stays small.
+#
+# Setup in the public repo: Settings → Pages → Source: GitHub Actions.
+name: Build course data
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: "Region ids to build (blank = all in regions.json)"
+        required: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build from OpenStreetMap
+        run: python3 -u build.py --out site ${{ github.event.inputs.regions }}
+      - name: Sanity check
+        run: |
+          python3 - <<'PY'
+          import json
+          index = json.load(open("site/index.json"))
+          n = len(index["courses"])
+          print(f"{n} courses in index")
+          assert n > 100, "index looks too small; not publishing"
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

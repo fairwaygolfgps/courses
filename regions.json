@@ -1,0 +1,361 @@
+[
+ {
+  "id": "US-AL",
+  "area": "area[\"ISO3166-2\"=\"US-AL\"]"
+ },
+ {
+  "id": "US-AK",
+  "area": "area[\"ISO3166-2\"=\"US-AK\"]"
+ },
+ {
+  "id": "US-AZ",
+  "area": "area[\"ISO3166-2\"=\"US-AZ\"]"
+ },
+ {
+  "id": "US-AR",
+  "area": "area[\"ISO3166-2\"=\"US-AR\"]"
+ },
+ {
+  "id": "US-CA",
+  "area": "area[\"ISO3166-2\"=\"US-CA\"]"
+ },
+ {
+  "id": "US-CO",
+  "area": "area[\"ISO3166-2\"=\"US-CO\"]"
+ },
+ {
+  "id": "US-CT",
+  "area": "area[\"ISO3166-2\"=\"US-CT\"]"
+ },
+ {
+  "id": "US-DE",
+  "area": "area[\"ISO3166-2\"=\"US-DE\"]"
+ },
+ {
+  "id": "US-DC",
+  "area": "area[\"ISO3166-2\"=\"US-DC\"]"
+ },
+ {
+  "id": "US-FL",
+  "area": "area[\"ISO3166-2\"=\"US-FL\"]"
+ },
+ {
+  "id": "US-GA",
+  "area": "area[\"ISO3166-2\"=\"US-GA\"]"
+ },
+ {
+  "id": "US-HI",
+  "area": "area[\"ISO3166-2\"=\"US-HI\"]"
+ },
+ {
+  "id": "US-ID",
+  "area": "area[\"ISO3166-2\"=\"US-ID\"]"
+ },
+ {
+  "id": "US-IL",
+  "area": "area[\"ISO3166-2\"=\"US-IL\"]"
+ },
+ {
+  "id": "US-IN",
+  "area": "area[\"ISO3166-2\"=\"US-IN\"]"
+ },
+ {
+  "id": "US-IA",
+  "area": "area[\"ISO3166-2\"=\"US-IA\"]"
+ },
+ {
+  "id": "US-KS",
+  "area": "area[\"ISO3166-2\"=\"US-KS\"]"
+ },
+ {
+  "id": "US-KY",
+  "area": "area[\"ISO3166-2\"=\"US-KY\"]"
+ },
+ {
+  "id": "US-LA",
+  "area": "area[\"ISO3166-2\"=\"US-LA\"]"
+ },
+ {
+  "id": "US-ME",
+  "area": "area[\"ISO3166-2\"=\"US-ME\"]"
+ },
+ {
+  "id": "US-MD",
+  "area": "area[\"ISO3166-2\"=\"US-MD\"]"
+ },
+ {
+  "id": "US-MA",
+  "area": "area[\"ISO3166-2\"=\"US-MA\"]"
+ },
+ {
+  "id": "US-MI",
+  "area": "area[\"ISO3166-2\"=\"US-MI\"]"
+ },
+ {
+  "id": "US-MN",
+  "area": "area[\"ISO3166-2\"=\"US-MN\"]"
+ },
+ {
+  "id": "US-MS",
+  "area": "area[\"ISO3166-2\"=\"US-MS\"]"
+ },
+ {
+  "id": "US-MO",
+  "area": "area[\"ISO3166-2\"=\"US-MO\"]"
+ },
+ {
+  "id": "US-MT",
+  "area": "area[\"ISO3166-2\"=\"US-MT\"]"
+ },
+ {
+  "id": "US-NE",
+  "area": "area[\"ISO3166-2\"=\"US-NE\"]"
+ },
+ {
+  "id": "US-NV",
+  "area": "area[\"ISO3166-2\"=\"US-NV\"]"
+ },
+ {
+  "id": "US-NH",
+  "area": "area[\"ISO3166-2\"=\"US-NH\"]"
+ },
+ {
+  "id": "US-NJ",
+  "area": "area[\"ISO3166-2\"=\"US-NJ\"]"
+ },
+ {
+  "id": "US-NM",
+  "area": "area[\"ISO3166-2\"=\"US-NM\"]"
+ },
+ {
+  "id": "US-NY",
+  "area": "area[\"ISO3166-2\"=\"US-NY\"]"
+ },
+ {
+  "id": "US-NC",
+  "area": "area[\"ISO3166-2\"=\"US-NC\"]"
+ },
+ {
+  "id": "US-ND",
+  "area": "area[\"ISO3166-2\"=\"US-ND\"]"
+ },
+ {
+  "id": "US-OH",
+  "area": "area[\"ISO3166-2\"=\"US-OH\"]"
+ },
+ {
+  "id": "US-OK",
+  "area": "area[\"ISO3166-2\"=\"US-OK\"]"
+ },
+ {
+  "id": "US-OR",
+  "area": "area[\"ISO3166-2\"=\"US-OR\"]"
+ },
+ {
+  "id": "US-PA",
+  "area": "area[\"ISO3166-2\"=\"US-PA\"]"
+ },
+ {
+  "id": "US-RI",
+  "area": "area[\"ISO3166-2\"=\"US-RI\"]"
+ },
+ {
+  "id": "US-SC",
+  "area": "area[\"ISO3166-2\"=\"US-SC\"]"
+ },
+ {
+  "id": "US-SD",
+  "area": "area[\"ISO3166-2\"=\"US-SD\"]"
+ },
+ {
+  "id": "US-TN",
+  "area": "area[\"ISO3166-2\"=\"US-TN\"]"
+ },
+ {
+  "id": "US-TX",
+  "area": "area[\"ISO3166-2\"=\"US-TX\"]"
+ },
+ {
+  "id": "US-UT",
+  "area": "area[\"ISO3166-2\"=\"US-UT\"]"
+ },
+ {
+  "id": "US-VT",
+  "area": "area[\"ISO3166-2\"=\"US-VT\"]"
+ },
+ {
+  "id": "US-VA",
+  "area": "area[\"ISO3166-2\"=\"US-VA\"]"
+ },
+ {
+  "id": "US-WA",
+  "area": "area[\"ISO3166-2\"=\"US-WA\"]"
+ },
+ {
+  "id": "US-WV",
+  "area": "area[\"ISO3166-2\"=\"US-WV\"]"
+ },
+ {
+  "id": "US-WI",
+  "area": "area[\"ISO3166-2\"=\"US-WI\"]"
+ },
+ {
+  "id": "US-WY",
+  "area": "area[\"ISO3166-2\"=\"US-WY\"]"
+ },
+ {
+  "id": "PR",
+  "name": "Puerto Rico",
+  "area": "area[\"ISO3166-1\"=\"PR\"]"
+ },
+ {
+  "id": "VI",
+  "name": "US Virgin Islands",
+  "area": "area[\"ISO3166-1\"=\"VI\"]"
+ },
+ {
+  "id": "DO",
+  "name": "Dominican Republic",
+  "area": "area[\"ISO3166-1\"=\"DO\"]"
+ },
+ {
+  "id": "CU",
+  "name": "Cuba",
+  "area": "area[\"ISO3166-1\"=\"CU\"]"
+ },
+ {
+  "id": "JM",
+  "name": "Jamaica",
+  "area": "area[\"ISO3166-1\"=\"JM\"]"
+ },
+ {
+  "id": "HT",
+  "name": "Haiti",
+  "area": "area[\"ISO3166-1\"=\"HT\"]"
+ },
+ {
+  "id": "BS",
+  "name": "Bahamas",
+  "area": "area[\"ISO3166-1\"=\"BS\"]"
+ },
+ {
+  "id": "BB",
+  "name": "Barbados",
+  "area": "area[\"ISO3166-1\"=\"BB\"]"
+ },
+ {
+  "id": "TT",
+  "name": "Trinidad and Tobago",
+  "area": "area[\"ISO3166-1\"=\"TT\"]"
+ },
+ {
+  "id": "AW",
+  "name": "Aruba",
+  "area": "area[\"ISO3166-1\"=\"AW\"]"
+ },
+ {
+  "id": "CW",
+  "name": "Curaçao",
+  "area": "area[\"ISO3166-1\"=\"CW\"]"
+ },
+ {
+  "id": "BQ",
+  "name": "Caribbean Netherlands",
+  "area": "area[\"ISO3166-1\"=\"BQ\"]"
+ },
+ {
+  "id": "KY",
+  "name": "Cayman Islands",
+  "area": "area[\"ISO3166-1\"=\"KY\"]"
+ },
+ {
+  "id": "TC",
+  "name": "Turks and Caicos",
+  "area": "area[\"ISO3166-1\"=\"TC\"]"
+ },
+ {
+  "id": "VG",
+  "name": "British Virgin Islands",
+  "area": "area[\"ISO3166-1\"=\"VG\"]"
+ },
+ {
+  "id": "AG",
+  "name": "Antigua and Barbuda",
+  "area": "area[\"ISO3166-1\"=\"AG\"]"
+ },
+ {
+  "id": "KN",
+  "name": "St Kitts and Nevis",
+  "area": "area[\"ISO3166-1\"=\"KN\"]"
+ },
+ {
+  "id": "LC",
+  "name": "St Lucia",
+  "area": "area[\"ISO3166-1\"=\"LC\"]"
+ },
+ {
+  "id": "GD",
+  "name": "Grenada",
+  "area": "area[\"ISO3166-1\"=\"GD\"]"
+ },
+ {
+  "id": "VC",
+  "name": "St Vincent",
+  "area": "area[\"ISO3166-1\"=\"VC\"]"
+ },
+ {
+  "id": "DM",
+  "name": "Dominica",
+  "area": "area[\"ISO3166-1\"=\"DM\"]"
+ },
+ {
+  "id": "GP",
+  "name": "Guadeloupe",
+  "area": "area[\"ISO3166-1\"=\"GP\"]"
+ },
+ {
+  "id": "MQ",
+  "name": "Martinique",
+  "area": "area[\"ISO3166-1\"=\"MQ\"]"
+ },
+ {
+  "id": "SX",
+  "name": "Sint Maarten",
+  "area": "area[\"ISO3166-1\"=\"SX\"]"
+ },
+ {
+  "id": "MF",
+  "name": "Saint-Martin",
+  "area": "area[\"ISO3166-1\"=\"MF\"]"
+ },
+ {
+  "id": "AI",
+  "name": "Anguilla",
+  "area": "area[\"ISO3166-1\"=\"AI\"]"
+ },
+ {
+  "id": "BL",
+  "name": "St Barthélemy",
+  "area": "area[\"ISO3166-1\"=\"BL\"]"
+ },
+ {
+  "id": "MS",
+  "name": "Montserrat",
+  "area": "area[\"ISO3166-1\"=\"MS\"]"
+ },
+ {
+  "id": "BM",
+  "name": "Bermuda",
+  "area": "area[\"ISO3166-1\"=\"BM\"]"
+ },
+ {
+  "id": "MX-ROO",
+  "name": "Quintana Roo (Cancún, Riviera Maya)",
+  "area": "area[\"ISO3166-2\"=\"MX-ROO\"]"
+ },
+ {
+  "id": "HK",
+  "name": "Hong Kong",
+  "area": "area[\"ISO3166-1\"=\"HK\"]"
+ }
+]

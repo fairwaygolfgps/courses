@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Builds Fairway's hosted course data from OpenStreetMap (issue #4).
+
+For each region in regions.json, one Overpass query fetches every golf course
+outline and every hole, green, tee and fairway. Each course then gets its own
+file holding exactly the elements the app's own Overpass query would have
+kept for it (same scoping rules as OSMImporter.importCourse), in the same
+Overpass JSON shape, so the app builds the course with its existing code.
+
+Output (default ./site):
+  index.json                  every course: type, id, name, lat, lon, holes
+                              (holes = distinct numbered holes the app can use)
+  courses/<type>/<id>.json    one course's elements, only for courses with holes
+  LICENSE.txt                 ODbL notice
+
+Usage:
+  python3 build.py                     all regions
+  python3 build.py HK DO-11            only these region ids (for testing)
+  python3 build.py --out /tmp/site HK
+
+Data © OpenStreetMap contributors, available under the Open Database License.
+"""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+OVERPASS = os.environ.get("OVERPASS_URL", "https://overpass-api.de/api/interpreter")
+USER_AGENT = "FairwayCourseData/1.0 (+https://github.com/fairwaygolfgps)"
+FEATURES = ("hole", "green", "tee", "fairway")
+
+# Same thresholds as OSMImporter.
+BOUNDARY_MARGIN_M = 100      # features this close to the outline belong to the course
+FALLBACK_RADIUS_M = 2500     # no usable outline: keep features this close to the centre
+STITCH_JOIN_M = 15
+STITCH_CLOSE_M = 25
+
+GRID = 0.05                  # spatial index cell, degrees
+
+
+# MARK: Geometry (ported from OSMImporter.swift)
+
+def distance(a, b):
+    """Metres between (lat, lon) points (haversine)."""
+    lat1, lon1 = math.radians(a[0]), math.radians(a[1])
+    lat2, lon2 = math.radians(b[0]), math.radians(b[1])
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6_371_000 * math.asin(min(1, math.sqrt(h)))
+
+
+def stitch(polylines):
+    remaining = [p for p in polylines if len(p) >= 2]
+    rings = []
+    while remaining:
+        ring = list(remaining.pop(0))
+        extended = True
+        while extended:
+            extended = False
+            if len(ring) > 2 and distance(ring[0], ring[-1]) < STITCH_JOIN_M:
+                break
+            for i, line in enumerate(remaining):
+                if distance(ring[-1], line[0]) < STITCH_JOIN_M:
+                    ring.extend(line[1:])
+                elif distance(ring[-1], line[-1]) < STITCH_JOIN_M:
+                    ring.extend(list(reversed(line))[1:])
+                elif distance(ring[0], line[-1]) < STITCH_JOIN_M:
+                    ring[0:0] = line[:-1]
+                elif distance(ring[0], line[0]) < STITCH_JOIN_M:
+                    ring[0:0] = list(reversed(line))[:-1]
+                else:
+                    continue
+                remaining.pop(i)
+                extended = True
+                break
+        if len(ring) >= 4 and distance(ring[0], ring[-1]) < STITCH_CLOSE_M:
+            rings.append(ring)
+    return rings
+
+
+def points_of(geometry):
+    return [(p["lat"], p["lon"]) for p in geometry or []]
+
+
+def boundary_rings(outline):
+    polylines = []
+    if outline["type"] == "way":
+        pts = points_of(outline.get("geometry"))
+        if len(pts) >= 4 and distance(pts[0], pts[-1]) < 15:
+            polylines.append(pts)
+    elif outline["type"] == "relation":
+        for m in outline.get("members", []):
+            if m.get("type") == "way" and m.get("role") in (None, "", "outer"):
+                pts = points_of(m.get("geometry"))
+                if len(pts) >= 2:
+                    polylines.append(pts)
+    return stitch(polylines)
+
+
+def inside(point, ring):
+    if len(ring) < 3:
+        return False
+    result = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        a, b = ring[i], ring[j]
+        if (a[0] > point[0]) != (b[0] > point[0]):
+            crossing = (b[1] - a[1]) * (point[0] - a[0]) / (b[0] - a[0]) + a[1]
+            if point[1] < crossing:
+                result = not result
+        j = i
+    return result
+
+
+def distance_to_ring(point, ring):
+    if len(ring) < 2:
+        return math.inf
+    lat_scale = 111_320.0
+    lon_scale = 111_320.0 * math.cos(math.radians(point[0]))
+    best = math.inf
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        px, py = (point[1] - a[1]) * lon_scale, (point[0] - a[0]) * lat_scale
+        bx, by = (b[1] - a[1]) * lon_scale, (b[0] - a[0]) * lat_scale
+        length2 = bx * bx + by * by
+        t = 0 if length2 == 0 else max(0, min(1, (px * bx + py * by) / length2))
+        dx, dy = px - t * bx, py - t * by
+        best = min(best, math.hypot(dx, dy))
+    return best
+
+
+def hole_number(tags):
+    """Same as OSMImporter.holeNumber: digits of ref, else of name; 0 if none."""
+    for key in ("ref", "name"):
+        digits = "".join(ch for ch in tags.get(key, "") if ch.isdigit())
+        if digits:
+            return int(digits)
+    return 0
+
+
+def bbox(points):
+    lats = [p[0] for p in points]
+    lons = [p[1] for p in points]
+    return min(lats), min(lons), max(lats), max(lons)
+
+
+def course_center(outline):
+    """Bounding-box centre, which is what Overpass `out center` gives the app."""
+    if outline["type"] == "node":
+        return outline["lat"], outline["lon"]
+    if "bounds" in outline:
+        b = outline["bounds"]
+        return (b["minlat"] + b["maxlat"]) / 2, (b["minlon"] + b["maxlon"]) / 2
+    pts = points_of(outline.get("geometry"))
+    for m in outline.get("members", []):
+        pts += points_of(m.get("geometry"))
+    if not pts:
+        return None
+    s, w, n, e = bbox(pts)
+    return (s + n) / 2, (w + e) / 2
+
+
+# MARK: Overpass
+
+def overpass(region):
+    area = region["area"]
+    query = f"""[out:json][timeout:600];
+{area}->.a;
+nwr["leisure"="golf_course"](area.a);
+out geom;
+way["golf"~"^({'|'.join(FEATURES)})$"](area.a);
+out geom;"""
+    for attempt in range(4):
+        result = subprocess.run(
+            ["curl", "-sS", "--max-time", "1000", "-A", USER_AGENT,
+             "--data-urlencode", "data@-", OVERPASS],
+            input=query.encode(), capture_output=True)
+        body = result.stdout.lstrip()
+        if result.returncode == 0 and body[:1] == b"{":
+            data = json.loads(body)
+            if data.get("remark") and not data.get("elements"):
+                print(f"   Overpass remark: {data['remark']}", file=sys.stderr)
+            else:
+                return data["elements"]
+        wait = 60 * (attempt + 1)
+        print(f"   Overpass busy for {region['id']}, retrying in {wait}s", file=sys.stderr)
+        time.sleep(wait)
+    raise RuntimeError(f"Overpass failed for {region['id']}")
+
+
+# MARK: Splitting into courses
+
+def slim(element):
+    """Keeps only what the app reads."""
+    out = {"type": element["type"], "id": element["id"]}
+    for key in ("lat", "lon", "tags", "geometry"):
+        if key in element:
+            out[key] = element[key]
+    if "members" in element:
+        out["members"] = [
+            {k: m[k] for k in ("type", "ref", "role", "geometry") if k in m}
+            for m in element["members"]
+        ]
+    return out
+
+
+class FeatureIndex:
+    def __init__(self, features):
+        self.cells = {}
+        for f in features:
+            pts = points_of(f.get("geometry"))
+            if not pts:
+                continue
+            f["_pts"] = pts
+            s, w, n, e = bbox(pts)
+            for cy in range(math.floor(s / GRID), math.floor(n / GRID) + 1):
+                for cx in range(math.floor(w / GRID), math.floor(e / GRID) + 1):
+                    self.cells.setdefault((cy, cx), []).append(f)
+
+    def near(self, s, w, n, e):
+        seen = {}
+        for cy in range(math.floor(s / GRID), math.floor(n / GRID) + 1):
+            for cx in range(math.floor(w / GRID), math.floor(e / GRID) + 1):
+                for f in self.cells.get((cy, cx), []):
+                    seen[f["id"]] = f
+        return list(seen.values())
+
+
+def expand(s, w, n, e, metres):
+    dlat = metres / 111_320.0
+    dlon = metres / (111_320.0 * max(0.2, math.cos(math.radians((s + n) / 2))))
+    return s - dlat, w - dlon, n + dlat, e + dlon
+
+
+def scope(outline, center, index):
+    """Elements the app would keep for this course (OSMImporter.importCourse)."""
+    rings = boundary_rings(outline)
+    if rings:
+        all_pts = [p for r in rings for p in r]
+        candidates = index.near(*expand(*bbox(all_pts), BOUNDARY_MARGIN_M + 50))
+        kept = [f for f in candidates if any(
+            any(inside(p, r) or distance_to_ring(p, r) <= BOUNDARY_MARGIN_M for r in rings)
+            for p in f["_pts"])]
+        if any(f["tags"].get("golf") == "hole" for f in kept):
+            return kept
+    # No usable outline, or no holes inside it: the app falls back to distance.
+    candidates = index.near(*expand(center[0], center[1], center[0], center[1], FALLBACK_RADIUS_M))
+    return [f for f in candidates if any(distance(center, p) <= FALLBACK_RADIUS_M for p in f["_pts"])]
+
+
+def build(regions, out_dir):
+    courses = {}   # (type, id) -> outline
+    features = {}  # id -> feature way
+    for n, region in enumerate(regions, 1):
+        t0 = time.time()
+        elements = overpass(region)
+        added = 0
+        for e in elements:
+            tags = e.get("tags", {})
+            if tags.get("leisure") == "golf_course":
+                key = (e["type"], e["id"])
+                if key not in courses:
+                    courses[key] = e
+                    added += 1
+            elif e["type"] == "way" and tags.get("golf") in FEATURES:
+                features[e["id"]] = e
+        print(f"[{n}/{len(regions)}] {region['id']}: +{added} courses ({time.time() - t0:.0f}s)")
+        if n < len(regions):
+            time.sleep(5)  # be gentle with the public server
+
+    index = FeatureIndex(features.values())
+    entries = []
+    written = 0
+    os.makedirs(os.path.join(out_dir, "courses"), exist_ok=True)
+    for (kind, osm_id), outline in sorted(courses.items()):
+        center = course_center(outline)
+        if center is None:
+            continue
+        name = outline.get("tags", {}).get("name") or "Golf Course"
+        kept = scope(outline, center, index)
+        holes = len({n for f in kept if f["tags"].get("golf") == "hole"
+                     for n in [hole_number(f["tags"])] if 1 <= n <= 36})
+        entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes])
+        if holes:
+            folder = os.path.join(out_dir, "courses", kind)
+            os.makedirs(folder, exist_ok=True)
+            body = {"elements": [slim(outline)] + [slim(f) for f in kept]}
+            with open(os.path.join(folder, f"{osm_id}.json"), "w") as fh:
+                json.dump(body, fh, ensure_ascii=False, separators=(",", ":"))
+            written += 1
+
+    meta = {
+        "version": 1,
+        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "regions": [r["id"] for r in regions],
+        "attribution": "© OpenStreetMap contributors, ODbL",
+        "fields": ["type", "id", "name", "lat", "lon", "holes"],
+        "courses": entries,
+    }
+    with open(os.path.join(out_dir, "index.json"), "w") as fh:
+        json.dump(meta, fh, ensure_ascii=False, separators=(",", ":"))
+    with open(os.path.join(out_dir, "LICENSE.txt"), "w") as fh:
+        fh.write("Course data © OpenStreetMap contributors.\n"
+                 "Available under the Open Database License (ODbL) 1.0: "
+                 "https://opendatacommons.org/licenses/odbl/1-0/\n"
+                 "Source and corrections: https://www.openstreetmap.org\n")
+    with_holes = sum(1 for e in entries if e[5] >= 9)
+    print(f"Done: {len(entries)} courses in index, {written} course files, {with_holes} with 9+ holes.")
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("regions", nargs="*", help="region ids from regions.json (default: all)")
+    parser.add_argument("--out", default=os.path.join(here, "site"))
+    args = parser.parse_args()
+    with open(os.path.join(here, "regions.json")) as fh:
+        regions = json.load(fh)
+    if args.regions:
+        wanted = set(args.regions)
+        regions = [r for r in regions if r["id"] in wanted]
+        missing = wanted - {r["id"] for r in regions}
+        if missing:
+            sys.exit(f"Unknown regions: {', '.join(sorted(missing))}")
+    build(regions, args.out)
+
+
+if __name__ == "__main__":
+    main()
