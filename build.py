@@ -154,6 +154,25 @@ def distance_to_ring(point, ring):
     return best
 
 
+def within(point, ring, limit):
+    """distance_to_ring(point, ring) <= limit, stopping at the first close edge."""
+    if len(ring) < 2:
+        return False
+    lat_scale = 111_320.0
+    lon_scale = 111_320.0 * math.cos(math.radians(point[0]))
+    limit2 = limit * limit
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        px, py = (point[1] - a[1]) * lon_scale, (point[0] - a[0]) * lat_scale
+        bx, by = (b[1] - a[1]) * lon_scale, (b[0] - a[0]) * lat_scale
+        length2 = bx * bx + by * by
+        t = 0 if length2 == 0 else max(0, min(1, (px * bx + py * by) / length2))
+        dx, dy = px - t * bx, py - t * by
+        if dx * dx + dy * dy <= limit2:
+            return True
+    return False
+
+
 def hole_number(tags):
     """Same as OSMImporter.holeNumber: digits of ref, else of name; 0 if none."""
     for key in ("ref", "name"):
@@ -396,9 +415,17 @@ def scope(outline, center, index):
     if rings:
         all_pts = [p for r in rings for p in r]
         candidates = index.near(*expand(*bbox(all_pts), BOUNDARY_MARGIN_M + 50))
-        kept = [f for f in candidates if any(
-            any(inside(p, r) or distance_to_ring(p, r) <= BOUNDARY_MARGIN_M for r in rings)
-            for p in f["_pts"])]
+        # A point outside a ring's box grown by the margin can be neither
+        # inside it nor within the margin, so most neighbours are ruled out
+        # without the full test. Same result, far faster on big regions.
+        boxes = [(r, expand(*bbox(r), BOUNDARY_MARGIN_M + 20)) for r in rings]
+
+        def near_ring(p):
+            return any(box[0] <= p[0] <= box[2] and box[1] <= p[1] <= box[3]
+                       and (inside(p, r) or within(p, r, BOUNDARY_MARGIN_M))
+                       for r, box in boxes)
+
+        kept = [f for f in candidates if any(near_ring(p) for p in f["_pts"])]
         if any(f["tags"].get("golf") == "hole" for f in kept):
             return kept
     # No usable outline, or no holes inside it: the app falls back to distance.
