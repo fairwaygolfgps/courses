@@ -376,7 +376,10 @@ const STYLE = {
 
 function render() {
   featureLayer.clearLayers();
-  const list = features();
+  // Fairways underneath, then hole lines, which end in the middle of their
+  // green: greens and tees go on top so they stay clickable.
+  const layer = { fairway: 0, hole: 1, green: 2, tee: 3 };
+  const list = features().sort((a, b) => (layer[a.tags.golf] ?? 0) - (layer[b.tags.golf] ?? 0));
   for (const f of list) {
     const golf = f.tags.golf;
     const base = STYLE[golf];
