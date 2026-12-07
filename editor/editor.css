@@ -59,7 +59,8 @@ label { display: inline-flex; gap: 6px; align-items: center; margin-right: 12px;
 #draw-bar[hidden], #selection[hidden], section[hidden], footer[hidden] { display: none; }
 
 #selection { margin-top: 12px; padding: 10px; border-radius: 8px; background: #fff; border: 1px solid #e5e5ea; }
-#sel-hole-fields { margin-top: 8px; }
+#sel-hole-fields, #sel-area-fields { margin-top: 8px; }
+#sel-hole-fields[hidden], #sel-area-fields[hidden], #sel-reverse[hidden] { display: none; }
 
 #holes { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 13px; }
 #holes th { text-align: left; color: #6e6e73; font-weight: 500; padding: 3px 4px; border-bottom: 1px solid #e5e5ea; }

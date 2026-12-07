@@ -51,6 +51,11 @@ Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
    - **Number a hole line:** click an orange (unnumbered) line, set Hole and Par.
    - **Hole line** tool: click the tee, any dogleg points, then the middle of the green.
    - **Green / Tee** tools: click around the edge, or click once for a quick round one.
+   - **Mapped as:** an area tagged as the wrong thing (say a green mapped as a
+     fairway) can be switched between green, tee and fairway. The panel says
+     which hole a green or tee is matched to: a green goes to the hole line
+     ending nearest it (within 180 m), a tee to the line starting nearest it.
+   - **Reverse** a hole line that runs green to tee (its number should sit at the tee).
    - **Remove** anything wrong; removed OpenStreetMap features can be restored.
 3. **Save** commits `edits/<type>/<id>.json` here, and the build publishes it
    within a few minutes, from cached map data with no new OpenStreetMap queries.

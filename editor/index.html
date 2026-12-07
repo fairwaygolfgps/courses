@@ -43,6 +43,14 @@
     <div id="selection" hidden>
       <h3 id="sel-title"></h3>
       <p class="hint" id="sel-source"></p>
+      <div id="sel-area-fields">
+        <label>Mapped as
+          <select id="sel-kind">
+            <option value="green">Green</option><option value="tee">Tee</option><option value="fairway">Fairway</option>
+          </select>
+        </label>
+        <p class="hint" id="sel-match"></p>
+      </div>
       <div id="sel-hole-fields">
         <label>Hole <input id="sel-ref" type="number" min="1" max="36"></label>
         <label>Par
@@ -52,6 +60,7 @@
         </label>
       </div>
       <div class="row">
+        <button id="sel-reverse" title="The line runs tee to green; flip it if OpenStreetMap drew it backwards">Reverse</button>
         <button id="sel-delete" class="danger">Remove</button>
         <button id="sel-restore" hidden>Restore</button>
       </div>

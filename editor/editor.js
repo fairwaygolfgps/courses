@@ -306,6 +306,9 @@ function features() {
   if (!edit) return [...osm.values()].map((f) => ({ ...f, source: "osm" }));
   const removed = new Set(edit.removed);
   const list = [];
+  // A reversed line goes right after the OSM way it replaces, as in build.py.
+  const replacing = new Map(edit.added.filter((a) => a.tags.source_way).map((a) => [a.tags.source_way, a]));
+  const asFeature = (a) => ({ id: a.id, tags: a.tags, points: a.geometry.map((p) => [p.lat, p.lon]), source: "yours", inScope: true });
   for (const f of osm.values()) {
     const change = edit.tags[String(f.id)];
     let tags = f.tags;
@@ -314,9 +317,11 @@ function features() {
       for (const [k, v] of Object.entries(change)) { if (v === "" || v == null) delete tags[k]; else tags[k] = v; }
     }
     list.push({ ...f, tags, source: "osm", removed: removed.has(f.id) });
+    const copy = removed.has(f.id) && replacing.get(String(f.id));
+    if (copy) list.push({ ...asFeature(copy), inScope: f.inScope });
   }
   for (const a of edit.added) {
-    list.push({ id: a.id, tags: a.tags, points: a.geometry.map((p) => [p.lat, p.lon]), source: "yours", inScope: true });
+    if (!(a.tags.source_way && osm.has(Number(a.tags.source_way)) && removed.has(Number(a.tags.source_way)))) list.push(asFeature(a));
   }
   return list;
 }
@@ -344,8 +349,18 @@ function holeStatus() {
     if (!line) { rows.push({ n }); continue; }
     const start = line.points[0], end = line.points[line.points.length - 1];
     const green = nearest(end, greens, GREEN_MATCH_M), tee = nearest(start, tees, TEE_MATCH_M);
-    const yards = Math.round(distance(tee ? tee.c : start, green ? green.c : end) * 1.0936);
-    rows.push({ n, line, green, tee, yards, par: line.tags.par || "" });
+    rows.push({ n, line, green, tee, end, start, par: line.tags.par || "" });
+  }
+  // Like the app: a green claimed by several holes stays with the hole whose
+  // line ends closest to it; the others fall back to their line's end.
+  const claims = new Map();
+  for (const r of rows) if (r.green) claims.set(r.green.f.id, [...(claims.get(r.green.f.id) || []), r]);
+  for (const list of claims.values()) {
+    list.sort((a, b) => distance(a.end, a.green.c) - distance(b.end, b.green.c));
+    for (const r of list.slice(1)) { r.lostGreen = r.green; r.green = null; }
+  }
+  for (const r of rows) {
+    if (r.line) r.yards = Math.round(distance(r.tee ? r.tee.c : r.start, r.green ? r.green.c : r.end) * 1.0936);
   }
   return rows;
 }
@@ -426,11 +441,33 @@ function renderSelection() {
   $("sel-title").textContent = f.tags.golf === "hole" && holeNumber(f.tags) ? `${kind} ${holeNumber(f.tags)}` : kind;
   $("sel-source").textContent = f.source === "yours" ? "Added by you" :
     `OpenStreetMap way ${f.id}${f.inScope ? "" : " · belongs to a neighbouring course"}${f.removed ? " · removed" : ""}`;
-  $("sel-hole-fields").hidden = f.tags.golf !== "hole" || f.removed;
+  const isHole = f.tags.golf === "hole";
+  $("sel-hole-fields").hidden = !isHole || f.removed;
+  $("sel-reverse").hidden = !isHole || f.removed;
   $("sel-ref").value = holeNumber(f.tags) || "";
   $("sel-par").value = f.tags.par || "";
+  $("sel-area-fields").hidden = isHole || f.removed;
+  $("sel-kind").value = f.tags.golf;
+  $("sel-match").textContent = isHole ? "" : matchText(f);
   $("sel-delete").hidden = !!f.removed;
   $("sel-restore").hidden = !f.removed;
+}
+
+/** Which hole the app would give this green or tee to. Matching is by
+ *  distance: a green goes to the hole line ending within 180 m of it, a
+ *  tee to the line starting within 150 m. */
+function matchText(f) {
+  const kind = f.tags.golf;
+  if (kind !== "green" && kind !== "tee") return "Fairways are only drawn on the map. If this is really a green or tee, change it above.";
+  if (!f.inScope) return "Belongs to a neighbouring course.";
+  const status = holeStatus();
+  const rows = status.filter((r) => r[kind]?.f.id === f.id).map((r) => r.n);
+  const lost = status.filter((r) => r.lostGreen?.f.id === f.id).map((r) => r.n);
+  const also = lost.length ? ` Hole ${lost.join(", ")} also ends near it but is farther away, so has no green.` : "";
+  if (rows.length) return `Used as the ${kind} of hole ${rows.join(", ")}.${also}`;
+  return kind === "green"
+    ? "Not matched to a hole: no hole line ends within 180 m of it, or another green is closer. Draw or fix that hole's line so it ends on this green."
+    : "Not matched to a hole: no hole line starts within 150 m of it, or another tee is closer.";
 }
 
 function select(id) {
@@ -463,12 +500,38 @@ function setTags(id, tags) {
 
 $("sel-ref").addEventListener("change", (e) => setTags(selected, { ref: e.target.value }));
 $("sel-par").addEventListener("change", (e) => setTags(selected, { par: e.target.value }));
+$("sel-kind").addEventListener("change", (e) => setTags(selected, { golf: e.target.value }));
+// OpenStreetMap lines sometimes run green to tee. Edits can't change an OSM
+// way's geometry, so a reversed OSM line is removed and replaced by a copy.
+$("sel-reverse").onclick = () => {
+  const f = features().find((x) => x.id === selected);
+  if (!f) return;
+  if (f.id < 0) {
+    const a = edit.added.find((x) => x.id === f.id);
+    a.geometry.reverse();
+  } else {
+    if (!edit.removed.includes(f.id)) edit.removed.push(f.id);
+    const id = nextId();
+    edit.added.push({
+      id, tags: { ...f.tags, source_way: String(f.id) },
+      geometry: f.points.slice().reverse().map(([lat, lon]) => ({ lat: +lat.toFixed(7), lon: +lon.toFixed(7) })),
+    });
+    selected = id;
+  }
+  changed();
+  setStatus("Reversed. The number now sits at the tee end.");
+};
 $("sel-delete").onclick = () => {
   if (selected < 0) { edit.added = edit.added.filter((a) => a.id !== selected); selected = null; }
   else if (!edit.removed.includes(selected)) edit.removed.push(selected);
   changed();
 };
-$("sel-restore").onclick = () => { edit.removed = edit.removed.filter((id) => id !== selected); changed(); };
+$("sel-restore").onclick = () => {
+  edit.removed = edit.removed.filter((id) => id !== selected);
+  // Restoring a line you reversed drops the reversed copy.
+  edit.added = edit.added.filter((a) => a.tags.source_way !== String(selected));
+  changed();
+};
 
 function nextId() {
   return Math.min(0, ...edit.added.map((a) => a.id)) - 1;

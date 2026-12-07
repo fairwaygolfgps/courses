@@ -284,9 +284,21 @@ def apply_edits(kept, edit):
     """Features after an edit: tag changes, removals, then additions."""
     removed = set(edit.get("removed", []))
     tag_changes = edit.get("tags", {})
+    # A reversed hole line replaces its OSM way in place, so it keeps the
+    # original's precedence when two lines share a number (the app takes the
+    # first).
+    replacements = {}
+    for added in edit.get("added", []):
+        source = (added.get("tags") or {}).get("source_way")
+        if source:
+            replacements.setdefault(source, []).append(added)
+    placed = set()
     result = []
     for f in kept:
         if f["id"] in removed:
+            for added in replacements.get(str(f["id"]), []):
+                result.extend(added_feature(added))
+                placed.add(id(added))
             continue
         change = tag_changes.get(str(f["id"]))
         if change:
@@ -299,12 +311,19 @@ def apply_edits(kept, edit):
             f = {**f, "tags": tags}
         result.append(f)
     for added in edit.get("added", []):
-        geometry = added.get("geometry") or []
-        tags = added.get("tags") or {}
-        if len(geometry) >= 2 and tags.get("golf") in FEATURES:
-            result.append({"type": "way", "id": int(added["id"]), "tags": tags,
-                           "geometry": [{"lat": p["lat"], "lon": p["lon"]} for p in geometry]})
+        if id(added) not in placed:
+            result.extend(added_feature(added))
     return result
+
+
+def added_feature(added):
+    """An editor-drawn feature as an Overpass element ([] if unusable)."""
+    geometry = added.get("geometry") or []
+    tags = added.get("tags") or {}
+    if len(geometry) < 2 or tags.get("golf") not in FEATURES:
+        return []
+    return [{"type": "way", "id": int(added["id"]), "tags": tags,
+             "geometry": [{"lat": p["lat"], "lon": p["lon"]} for p in geometry]}]
 
 
 # MARK: Splitting into courses
