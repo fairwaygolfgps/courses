@@ -47,7 +47,6 @@ from datetime import datetime, timezone
 OVERPASS = os.environ.get("OVERPASS_URLS", " ".join([
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.openstreetmap.fr/api/interpreter",
 ])).split()
 USER_AGENT = "FairwayCourseData/1.0 (+https://github.com/fairwaygolfgps)"
