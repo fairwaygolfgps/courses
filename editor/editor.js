@@ -129,6 +129,30 @@ function circle(center, radius, sides = 14) {
   return pts;
 }
 
+/** Like OSMImporter.alternateRank: 6 = 0, 6A = 1, 6B = 2. A hole's lowest
+ *  rank is its main route; the others are second routes to their own greens. */
+function alternateRank(tags) {
+  const ref = (tags.ref || "").toUpperCase();
+  const tokens = ref.split(/[^A-Z0-9]+/).filter(Boolean);
+  if (tokens.includes("B") || /\dB$/.test(ref)) return 2;
+  if (tokens.includes("A") || /\dA$/.test(ref)) return 1;
+  return 0;
+}
+
+/** "Left" for "6 Left": one of two routes on a hole (OSMImporter.routeName). */
+function routeName(tags) {
+  const word = (tags.ref || "").split(/[^A-Za-z0-9]+/).find((t) => /^(left|right)$/i.test(t));
+  return word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : "";
+}
+
+/** "6", or "6 Left" / "6B" for one of two routes. */
+function holeLabel(tags) {
+  const n = holeNumber(tags);
+  if (!n) return "";
+  const route = routeName(tags);
+  return route ? `${n} ${route}` : String(n) + ["", "A", "B"][alternateRank(tags)];
+}
+
 function holeNumber(tags) {
   for (const key of ["ref", "name"]) {
     const digits = (tags[key] || "").replace(/\D/g, "");
@@ -453,11 +477,19 @@ function yardsOf(r) {
 /** Per hole number: the line, its green, tee and fairways, as the app would. */
 function holeStatus() {
   const ctx = shapeContext();
-  const byNumber = new Map();
+  // Like the app: per number, the first line of the lowest rank (6 before
+  // 6A before 6B) is the main route; the rest are second routes.
+  const byNumber = new Map(), others = new Map();
   for (const f of ctx.live) {
     if (f.tags.golf !== "hole") continue;
     const n = holeNumber(f.tags);
-    if (n >= 1 && n <= 36 && !byNumber.has(n)) byNumber.set(n, f);
+    if (n < 1 || n > 36) continue;
+    const current = byNumber.get(n);
+    if (!current) byNumber.set(n, f);
+    else if (alternateRank(f.tags) < alternateRank(current.tags)) {
+      others.set(n, [...(others.get(n) || []), current]);
+      byNumber.set(n, f);
+    } else others.set(n, [...(others.get(n) || []), f]);
   }
   const top = Math.max(18, ...byNumber.keys());
   const rows = [];
@@ -476,7 +508,17 @@ function holeStatus() {
     for (const r of list.slice(1)) { r.lostGreen = r.green; r.green = null; }
   }
   for (const r of rows) if (r.line) r.yards = yardsOf(r);
-  return rows;
+  // Second routes (6B) get rows of their own, right after their hole.
+  const withRoutes = [];
+  for (const r of rows) {
+    withRoutes.push(r);
+    for (const line of (others.get(r.n) || []).sort((a, b) => alternateRank(a.tags) - alternateRank(b.tags))) {
+      const route = { n: r.n, route: holeLabel(line.tags) || `${r.n}*`, ...lineParts(line, ctx) };
+      route.yards = yardsOf(route);
+      withRoutes.push(route);
+    }
+  }
+  return withRoutes;
 }
 
 /** Parts for any hole line, including one not used in the table. */
@@ -530,7 +572,7 @@ function render() {
     if (golf === "hole" && f.inScope && !f.removed) {
       const n = holeNumber(f.tags);
       L.marker(f.points[0], { opacity: 0, interactive: false })
-        .bindTooltip(n ? String(n) : "?", { permanent: true, direction: "center", className: `hole-label${n ? "" : " unnumbered"}` })
+        .bindTooltip(n ? holeLabel(f.tags) : "?", { permanent: true, direction: "center", className: `hole-label${n ? "" : " unnumbered"}` })
         .addTo(featureLayer);
     }
   }
@@ -547,7 +589,9 @@ function renderTable() {
     const tr = document.createElement("tr");
     const mark = (ok) => ok ? `<span class="ok">✓</span>` : `<span class="no">—</span>`;
     const set = (ok, isSet) => ok && isSet ? `<span class="set" title="Picked">✓</span>` : mark(ok);
-    tr.innerHTML = `<td>${row.n}</td><td>${row.par || ""}</td><td>${row.yards || ""}</td>` +
+    if (row.route) { tr.className = "route"; tr.title = "Second route: its tee boxes play to its own green"; }
+    const label = row.route ? "↳ " + row.route : (row.line && routeName(row.line.tags) ? holeLabel(row.line.tags) : row.n);
+    tr.innerHTML = `<td>${label}</td><td>${row.par || ""}</td><td>${row.yards || ""}</td>` +
       `<td>${mark(row.line)}</td><td>${set(row.green, row.greenSet)}</td><td>${set(row.tee, row.teeSet)}</td>` +
       `<td>${row.line ? (row.fairwaysSet ? `<span class="set" title="Picked">${row.fairways.length}</span>` : row.fairways.length || "") : ""}</td>`;
     tr.onclick = () => {
@@ -559,7 +603,7 @@ function renderTable() {
 
 function renderSummary() {
   if (!edit) { $("course-summary").textContent = ""; return; }
-  const rows = holeStatus();
+  const rows = holeStatus().filter((r) => !r.route);
   const lines = rows.filter((r) => r.line).length;
   const greens = rows.filter((r) => r.green).length;
   const tees = rows.filter((r) => r.tee).length;
@@ -577,13 +621,13 @@ function renderSelection() {
   $("selection").hidden = !f;
   if (!f) return;
   const kind = { hole: "Hole line", green: "Green", tee: "Tee", fairway: "Fairway" }[f.tags.golf];
-  $("sel-title").textContent = f.tags.golf === "hole" && holeNumber(f.tags) ? `${kind} ${holeNumber(f.tags)}` : kind;
+  $("sel-title").textContent = f.tags.golf === "hole" && holeNumber(f.tags) ? `${kind} ${holeLabel(f.tags)}` : kind;
   $("sel-source").textContent = f.source === "yours" ? "Added by you" :
     `OpenStreetMap way ${f.id}${f.inScope ? "" : " · belongs to a neighbouring course"}${f.removed ? " · removed" : ""}`;
   const isHole = f.tags.golf === "hole";
   $("sel-hole-fields").hidden = !isHole || f.removed;
   $("sel-reverse").hidden = !isHole || f.removed;
-  $("sel-ref").value = holeNumber(f.tags) || "";
+  $("sel-ref").value = holeLabel(f.tags);
   $("sel-par").value = f.tags.par || "";
   $("sel-assign").hidden = !isHole || f.removed;
   if (isHole && !f.removed) {
@@ -614,16 +658,16 @@ function renderSelection() {
 function matchText(f) {
   const kind = f.tags.golf;
   if (kind === "fairway") {
-    const holes = holeStatus().filter((r) => r.fairways?.some((s) => s.f.id === f.id)).map((r) => r.n);
+    const holes = holeStatus().filter((r) => r.fairways?.some((s) => s.f.id === f.id)).map((r) => r.route || r.n);
     return (holes.length ? `Part of hole ${holes.join(", ")}.` : "Not part of any hole.") +
       " To change that, select the hole and pick its fairways. If this is really a green or tee, change it above.";
   }
   const status = holeStatus();
-  const rows = status.filter((r) => r[kind]?.f.id === f.id).map((r) => r.n);
-  const picked = status.filter((r) => r[kind]?.f.id === f.id && r[kind + "Set"]).map((r) => r.n);
+  const rows = status.filter((r) => r[kind]?.f.id === f.id).map((r) => r.route || r.n);
+  const picked = status.filter((r) => r[kind]?.f.id === f.id && r[kind + "Set"]).map((r) => r.route || r.n);
   if (picked.length) return `Picked as the ${kind} of hole ${picked.join(", ")}.`;
   if (!f.inScope) return "Belongs to a neighbouring course. Select a hole and pick this to use it anyway.";
-  const lost = status.filter((r) => r.lostGreen?.f.id === f.id).map((r) => r.n);
+  const lost = status.filter((r) => r.lostGreen?.f.id === f.id).map((r) => r.route || r.n);
   const also = lost.length ? ` Hole ${lost.join(", ")} also ends near it but is farther away, so has no green.` : "";
   if (rows.length) return `Used as the ${kind} of hole ${rows.join(", ")}.${also}`;
   return kind === "green"
@@ -660,7 +704,21 @@ function setTags(id, tags) {
   changed();
 }
 
-$("sel-ref").addEventListener("change", (e) => setTags(selected, { ref: e.target.value }));
+$("sel-ref").addEventListener("change", (e) => {
+  const raw = e.target.value.trim();
+  const m = raw.match(/^(\d{1,2})\s*(left|right|l|r|a|b)?$/i);
+  if (raw && !m) {
+    setStatus("A hole is a number, or for a hole played two ways, 6 Left and 6 Right.");
+    e.target.value = holeLabel(features().find((f) => f.id === selected).tags);
+    return;
+  }
+  let value = "";
+  if (m) {
+    const word = (m[2] || "").toLowerCase();
+    value = m[1] + ({ l: " Left", left: " Left", r: " Right", right: " Right", a: "A", b: "B" }[word] || "");
+  }
+  setTags(selected, { ref: value });
+});
 $("sel-par").addEventListener("change", (e) => setTags(selected, { par: e.target.value }));
 $("sel-kind").addEventListener("change", (e) => setTags(selected, { golf: e.target.value }));
 
@@ -729,7 +787,7 @@ function nextId() {
 }
 
 function lowestMissingHole() {
-  const rows = holeStatus();
+  const rows = holeStatus().filter((r) => !r.route);
   return (rows.find((r) => !r.line) || { n: rows.length + 1 }).n;
 }
 

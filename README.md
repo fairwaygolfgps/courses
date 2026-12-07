@@ -63,6 +63,10 @@ Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
      `fairwaygps:fairways` tags on the hole line, and the app uses them instead
      of matching by distance. Auto goes back to matching. With a hole selected,
      drawing a green or tee assigns it to that hole.
+   - **A hole played two ways** (two greens, or two sets of tees): give each
+     line its own route, such as Hole `6 Left` and `6 Right` (or `6A`, `6B`).
+     Each tee box plays to the green of the line starting nearest it, and the
+     watch picks the route from where you stand on the tee.
    - **Reverse** a hole line that runs green to tee (its number should sit at the tee).
    - **Remove** anything wrong; removed OpenStreetMap features can be restored.
 3. **Save** commits `edits/<type>/<id>.json` here, and the build publishes it

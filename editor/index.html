@@ -54,7 +54,7 @@
         <p class="hint" id="sel-match"></p>
       </div>
       <div id="sel-hole-fields">
-        <label>Hole <input id="sel-ref" type="number" min="1" max="36"></label>
+        <label title="A number, or 6 Left / 6 Right for a hole played two ways">Hole <input id="sel-ref" type="text" size="7" maxlength="8" placeholder="6"></label>
         <label>Par
           <select id="sel-par">
             <option value="">auto</option><option>3</option><option>4</option><option>5</option><option>6</option>
@@ -67,7 +67,8 @@
             <button data-pick="tee">Pick</button><button data-auto="tee" class="link" title="Use the nearest tee">Auto</button></div>
           <div class="assign-row"><b>Fairways</b><span id="as-fairway"></span>
             <button data-pick="fairway">Pick</button><button data-auto="fairway" class="link" title="Use fairways along the line">Auto</button></div>
-          <p class="hint">Pick, then click it on the map. With this hole selected, drawing a green or tee assigns it here.</p>
+          <p class="hint">Pick, then click it on the map. With this hole selected, drawing a green or tee assigns it here.
+            A hole played two ways: number the lines 6 Left and 6 Right. Each tee box then plays to the green of the line starting nearest it, and the watch picks it from where you stand.</p>
         </div>
         <div id="pick-bar" hidden>
           <span id="pick-hint"></span>
