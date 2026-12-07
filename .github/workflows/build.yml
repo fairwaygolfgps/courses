@@ -1,9 +1,11 @@
 # Builds Fairway's hosted course data and publishes it with GitHub Pages.
 #
-# - Mondays (and "Run workflow" with refresh): fresh OpenStreetMap data for
-#   every region, about 1½–2 hours. The raw results are cached.
+# - Mondays: refetches regions whose cached OpenStreetMap data is from last
+#   week, about 1½–2 hours. "Run workflow" with refresh refetches everything.
 # - A push to edits/ or editor/ (a save in the web editor): rebuilds from the
 #   cached data with the edits applied, a few minutes.
+# - Regions fetched less than a week ago are reused, so a rerun after a
+#   failure continues where it stopped.
 #
 # Nothing is committed by the build, so the repo history stays small.
 # Setup: Settings → Pages → Source: GitHub Actions.
@@ -53,25 +55,29 @@ jobs:
           key: osm-raw-${{ github.run_id }}
           restore-keys: osm-raw-
 
+      # A region is fetched again only when its cached copy is older than
+      # MAX_AGE days, so a rerun after a failure, or an editor save, reuses
+      # what is already there.
       - name: Build
-        id: build
         env:
           REGIONS: ${{ github.event.inputs.regions }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ] \
-             || [ "${{ github.event.inputs.refresh }}" = "true" ] \
-             || [ -z "${{ steps.cache.outputs.cache-matched-key }}" ]; then
-            echo "Fresh build from OpenStreetMap"
-            echo "fresh=true" >> "$GITHUB_OUTPUT"
-            python3 -u build.py --out site $REGIONS
+          if [ "${{ github.event.inputs.refresh }}" = "true" ]; then
+            MAX_AGE=0        # "Run workflow" with refresh: everything
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            MAX_AGE=6        # weekly: anything from last week's run
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            MAX_AGE=9999     # editor save: only regions never fetched
           else
-            echo "Rebuilding from cached data (${{ steps.cache.outputs.cache-matched-key }})"
-            python3 -u build.py --out site --offline $REGIONS
+            MAX_AGE=7
           fi
+          echo "Cache: ${{ steps.cache.outputs.cache-matched-key || 'none' }}, max age $MAX_AGE days"
+          python3 -u build.py --out site --max-age "$MAX_AGE" $REGIONS
 
-      # Only a complete fresh build replaces the cache.
+      # Saved even when the build fails partway, so a rerun picks up where
+      # it stopped. Each run only adds to or refreshes what it restored.
       - name: Save OpenStreetMap data
-        if: steps.build.outputs.fresh == 'true' && github.event.inputs.regions == ''
+        if: always() && hashFiles('raw/fetched.json') != ''
         uses: actions/cache/save@v4
         with:
           path: raw

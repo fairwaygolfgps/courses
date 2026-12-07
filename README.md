@@ -24,7 +24,7 @@ app builds it with its existing code.
 ```sh
 python3 build.py                 # all regions in regions.json
 python3 build.py HK DO MX-ROO    # just these, for testing
-python3 build.py --offline       # reuse ./raw after changing edits
+python3 build.py --max-age 0     # refetch every region (default reuses copies under 7 days old)
 python3 -m http.server 8765 -d site
 ```
 

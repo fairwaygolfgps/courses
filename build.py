@@ -18,14 +18,16 @@ Edits (edits/<type>/<id>.json, written by the editor) are applied on top of
 OpenStreetMap: tag changes such as hole numbers, removed features and added
 holes, greens and tees.
 
-Raw Overpass results are kept per region in --raw (default ./raw), so a build
-after an edit can run with --offline in a few minutes instead of querying
-every region again.
+Raw Overpass results are kept per region in --raw (default ./raw), with the
+time each was fetched. A region is only queried again once its copy is older
+than --max-age days (default 7), so a build after an edit, or a rerun after a
+failure, reuses what it already has.
 
 Usage:
   python3 build.py                     all regions, fresh from Overpass
   python3 build.py HK DO               only these region ids (for testing)
-  python3 build.py --offline           reuse ./raw, just re-apply edits
+  python3 build.py --max-age 0         refetch every region
+  python3 build.py --max-age 9999      only fetch regions never fetched
   python3 build.py --out /tmp/site HK
 
 Data © OpenStreetMap contributors, available under the Open Database License.
@@ -216,18 +218,37 @@ out geom;"""
     raise RuntimeError(f"Overpass failed for {region['id']}")
 
 
-def load_region(region, raw_dir, offline):
-    path = os.path.join(raw_dir, f"{region['id']}.json.gz") if raw_dir else None
-    if offline:
-        if not path or not os.path.exists(path):
-            raise RuntimeError(f"No raw data for {region['id']} in {raw_dir}; run without --offline")
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            return json.load(fh), False
+def fetched_times(raw_dir):
+    """region id -> when its raw data was fetched (raw/fetched.json)."""
+    try:
+        with open(os.path.join(raw_dir, "fetched.json")) as fh:
+            return {k: datetime.fromisoformat(v) for k, v in json.load(fh).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def mark_fetched(raw_dir, region_id, when):
+    times = fetched_times(raw_dir)
+    times[region_id] = when
+    with open(os.path.join(raw_dir, "fetched.json"), "w") as fh:
+        json.dump({k: v.isoformat() for k, v in sorted(times.items())}, fh, indent=1)
+
+
+def load_region(region, raw_dir, max_age_days):
+    """A region's elements: from raw/ while younger than max_age_days, else
+    fresh from Overpass (saved to raw/). Returns (elements, fetched_now)."""
+    path = os.path.join(raw_dir, f"{region['id']}.json.gz")
+    fetched = fetched_times(raw_dir).get(region["id"])
+    if os.path.exists(path) and fetched is not None:
+        age = datetime.now(timezone.utc) - fetched
+        if age.total_seconds() < max_age_days * 86400:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                return json.load(fh), False
     elements = overpass(region)
-    if path:
-        os.makedirs(raw_dir, exist_ok=True)
-        with gzip.open(path, "wt", encoding="utf-8") as fh:
-            json.dump(elements, fh, separators=(",", ":"))
+    os.makedirs(raw_dir, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        json.dump(elements, fh, separators=(",", ":"))
+    mark_fetched(raw_dir, region["id"], datetime.now(timezone.utc))
     return elements, True
 
 
@@ -341,13 +362,13 @@ def scope(outline, center, index):
     return [f for f in candidates if any(distance(center, p) <= FALLBACK_RADIUS_M for p in f["_pts"])]
 
 
-def build(regions, out_dir, raw_dir, offline, edits_dir, editor_dir):
+def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir):
     edits = load_edits(edits_dir)
     courses = {}   # (type, id) -> outline
     features = {}  # id -> feature way
     for n, region in enumerate(regions, 1):
         t0 = time.time()
-        elements, fetched = load_region(region, raw_dir, offline)
+        elements, fetched = load_region(region, raw_dir, max_age_days)
         added = 0
         for e in elements:
             tags = e.get("tags", {})
@@ -358,7 +379,8 @@ def build(regions, out_dir, raw_dir, offline, edits_dir, editor_dir):
                     added += 1
             elif e["type"] == "way" and tags.get("golf") in FEATURES:
                 features[e["id"]] = e
-        print(f"[{n}/{len(regions)}] {region['id']}: +{added} courses ({time.time() - t0:.0f}s)")
+        source = "fetched" if fetched else "cached"
+        print(f"[{n}/{len(regions)}] {region['id']}: +{added} courses ({source}, {time.time() - t0:.0f}s)")
         if fetched and n < len(regions):
             time.sleep(5)  # be gentle with the public server
 
@@ -427,8 +449,9 @@ def main():
     parser.add_argument("--out", default=os.path.join(here, "site"))
     parser.add_argument("--raw", default=os.path.join(here, "raw"),
                         help="where raw Overpass results are kept per region")
-    parser.add_argument("--offline", action="store_true",
-                        help="build from --raw only, no Overpass queries")
+    parser.add_argument("--max-age", type=float, default=7, metavar="DAYS",
+                        help="refetch a region only when its raw data is older than this "
+                             "(default 7; 0 refetches everything)")
     args = parser.parse_args()
     with open(os.path.join(here, "regions.json")) as fh:
         regions = json.load(fh)
@@ -438,7 +461,7 @@ def main():
         missing = wanted - {r["id"] for r in regions}
         if missing:
             sys.exit(f"Unknown regions: {', '.join(sorted(missing))}")
-    build(regions, args.out, args.raw, args.offline,
+    build(regions, args.out, args.raw, args.max_age,
           os.path.join(here, "edits"), os.path.join(here, "editor"))
 
 

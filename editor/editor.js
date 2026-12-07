@@ -11,7 +11,6 @@ const BRANCH = "main";
 const OVERPASS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
-  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
   "https://overpass.openstreetmap.fr/api/interpreter",
 ];
 const FEATURES = ["hole", "green", "tee", "fairway"];
