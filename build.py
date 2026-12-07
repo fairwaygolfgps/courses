@@ -316,6 +316,26 @@ def apply_edits(kept, edit):
     return result
 
 
+ASSIGN_KEYS = ("fairwaygps:green", "fairwaygps:tee", "fairwaygps:fairways")
+
+
+def assigned_outside(kept, features):
+    """Greens, tees and fairways the editor assigned to a hole that lie
+    outside the course's scope, so the app still finds them."""
+    have = {f["id"] for f in kept}
+    wanted = []
+    for f in kept:
+        if f["tags"].get("golf") != "hole":
+            continue
+        for key in ASSIGN_KEYS:
+            for part in f["tags"].get(key, "").split(";"):
+                part = part.strip()
+                if part.lstrip("-").isdigit() and int(part) not in have and int(part) in features:
+                    have.add(int(part))
+                    wanted.append(features[int(part)])
+    return wanted
+
+
 def added_feature(added):
     """An editor-drawn feature as an Overpass element ([] if unusable)."""
     geometry = added.get("geometry") or []
@@ -426,7 +446,10 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
         kept = scope(outline, center, index)
         edit = edits.pop((kind, osm_id), None)
         if edit:
-            kept = apply_edits(kept, edit)
+            # Assigned features outside the scope join before the edit is
+            # applied, so tag changes to them (fairway -> green) apply too.
+            outside = assigned_outside(apply_edits(kept, edit), features)
+            kept = apply_edits(kept + outside, edit)
             edited += 1
         holes = len({n for f in kept if f["tags"].get("golf") == "hole"
                      for n in [hole_number(f["tags"])] if 1 <= n <= 36})

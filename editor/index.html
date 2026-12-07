@@ -58,6 +58,19 @@
             <option value="">auto</option><option>3</option><option>4</option><option>5</option><option>6</option>
           </select>
         </label>
+        <div id="sel-assign">
+          <div class="assign-row"><b>Green</b><span id="as-green"></span>
+            <button data-pick="green">Pick</button><button data-auto="green" class="link" title="Use the nearest green">Auto</button></div>
+          <div class="assign-row"><b>Tee</b><span id="as-tee"></span>
+            <button data-pick="tee">Pick</button><button data-auto="tee" class="link" title="Use the nearest tee">Auto</button></div>
+          <div class="assign-row"><b>Fairways</b><span id="as-fairway"></span>
+            <button data-pick="fairway">Pick</button><button data-auto="fairway" class="link" title="Use fairways along the line">Auto</button></div>
+          <p class="hint">Pick, then click it on the map. With this hole selected, drawing a green or tee assigns it here.</p>
+        </div>
+        <div id="pick-bar" hidden>
+          <span id="pick-hint"></span>
+          <button id="pick-done">Done</button>
+        </div>
       </div>
       <div class="row">
         <button id="sel-reverse" title="The line runs tee to green; flip it if OpenStreetMap drew it backwards">Reverse</button>
@@ -67,10 +80,11 @@
     </div>
 
     <table id="holes">
-      <thead><tr><th>Hole</th><th>Par</th><th>Yds</th><th>Line</th><th>Green</th><th>Tee</th></tr></thead>
+      <thead><tr><th>Hole</th><th>Par</th><th>Yds</th><th>Line</th><th>Green</th><th>Tee</th><th>Fwy</th></tr></thead>
       <tbody></tbody>
     </table>
-    <p class="hint">Status uses the app's rules: green within 180 m of the line's end, tee within 150 m of its start.
+    <p class="hint">Status uses the app's rules: a picked green, tee or fairway (<span class="set">✓</span>) is used as is;
+      otherwise the nearest green within 180 m of the line's end, tee within 150 m of its start, and fairways along the line.
       Grey features belong to a neighbouring course.</p>
   </section>
 

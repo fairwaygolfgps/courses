@@ -55,6 +55,12 @@ Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
      fairway) can be switched between green, tee and fairway. The panel says
      which hole a green or tee is matched to: a green goes to the hole line
      ending nearest it (within 180 m), a tee to the line starting nearest it.
+   - **A hole's green, tee and fairways:** select the hole line, then Pick each
+     one and click it on the map (fairways: click to add or remove, then Done).
+     Picks are saved as `fairwaygps:green`, `fairwaygps:tee` and
+     `fairwaygps:fairways` tags on the hole line, and the app uses them instead
+     of matching by distance. Auto goes back to matching. With a hole selected,
+     drawing a green or tee assigns it to that hole.
    - **Reverse** a hole line that runs green to tee (its number should sit at the tee).
    - **Remove** anything wrong; removed OpenStreetMap features can be restored.
 3. **Save** commits `edits/<type>/<id>.json` here, and the build publishes it

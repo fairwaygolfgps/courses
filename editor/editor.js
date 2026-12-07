@@ -17,6 +17,10 @@ const FEATURES = ["hole", "green", "tee", "fairway"];
 // Same thresholds as the app (OSMImporter).
 const GREEN_MATCH_M = 180, TEE_MATCH_M = 150, BOUNDARY_MARGIN_M = 100, FALLBACK_RADIUS_M = 2500;
 const TOKEN_KEY = "fairwayEditorToken";
+const FAIRWAY_NEAR_M = 140;
+// Tags on a hole line naming its green, tee and fairways (feature ids). The
+// app uses them instead of matching by distance.
+const ASSIGN = { green: "fairwaygps:green", tee: "fairwaygps:tee", fairway: "fairwaygps:fairways" };
 
 const $ = (id) => document.getElementById(id);
 
@@ -31,6 +35,8 @@ let dirty = false;
 let selected = null;       // feature id
 let tool = "select";
 let drawing = [];          // [[lat, lon]] while drawing
+let picking = null;        // {kind, hole} while picking a hole's green, tee or fairways
+let drawFor = null;        // hole line a green or tee being drawn is assigned to
 
 // MARK: Map
 
@@ -326,18 +332,63 @@ function features() {
   return list;
 }
 
-/** Per hole number: the line, matched green and tee, as the app would. */
-function holeStatus() {
-  const live = features().filter((f) => f.inScope && !f.removed);
-  const greens = live.filter((f) => f.tags.golf === "green").map((f) => ({ f, c: centroid(f.points) }));
-  const tees = live.filter((f) => f.tags.golf === "tee").map((f) => ({ f, c: centroid(f.points) }));
+function assignedIds(line, kind) {
+  const value = line.tags[ASSIGN[kind]];
+  if (value == null || value === "") return null;
+  return value.split(";").map((v) => parseInt(v.trim(), 10)).filter((v) => !Number.isNaN(v));
+}
+
+/** The shapes a hole line could use, keyed for lookup. */
+function shapeContext() {
+  const all = features().filter((f) => !f.removed);
+  const shape = (f) => ({ f, c: centroid(f.points) });
+  const live = all.filter((f) => f.inScope);
+  const byId = new Map(all.filter((f) => f.tags.golf !== "hole").map((f) => [f.id, shape(f)]));
+  return {
+    live, byId,
+    greens: live.filter((f) => f.tags.golf === "green").map(shape),
+    tees: live.filter((f) => f.tags.golf === "tee").map(shape),
+    fairways: live.filter((f) => f.tags.golf === "fairway").map(shape),
+  };
+}
+
+/** A line's green, tee and fairways as the app picks them: assigned ones
+ *  (even outside the course), else nearest by distance. */
+function lineParts(line, ctx) {
   const nearest = (point, shapes, max) => {
     let best = null, bestD = Infinity;
     for (const s of shapes) { const d = distance(point, s.c); if (d < bestD) { best = s; bestD = d; } }
     return bestD <= max ? best : null;
   };
+  const pick = (kind) => {
+    const ids = assignedIds(line, kind);
+    const found = ids && ids.length ? ctx.byId.get(ids[0]) : null;
+    return found && found.f.tags.golf === kind ? found : null;
+  };
+  const start = line.points[0], end = line.points[line.points.length - 1];
+  const assignedGreen = pick("green"), assignedTee = pick("tee");
+  const fairwayIds = assignedIds(line, "fairway");
+  const fairways = fairwayIds
+    ? fairwayIds.map((id) => ctx.byId.get(id)).filter((s) => s && s.f.tags.golf === "fairway")
+    : ctx.fairways.filter((s) => line.points.some((p) => distance(p, s.c) < FAIRWAY_NEAR_M));
+  return {
+    line, start, end,
+    green: assignedGreen || nearest(end, ctx.greens, GREEN_MATCH_M), greenSet: !!assignedGreen,
+    tee: assignedTee || nearest(start, ctx.tees, TEE_MATCH_M), teeSet: !!assignedTee,
+    fairways, fairwaysSet: !!fairwayIds,
+    par: line.tags.par || "",
+  };
+}
+
+function yardsOf(r) {
+  return Math.round(distance(r.tee ? r.tee.c : r.start, r.green ? r.green.c : r.end) * 1.0936);
+}
+
+/** Per hole number: the line, its green, tee and fairways, as the app would. */
+function holeStatus() {
+  const ctx = shapeContext();
   const byNumber = new Map();
-  for (const f of live) {
+  for (const f of ctx.live) {
     if (f.tags.golf !== "hole") continue;
     const n = holeNumber(f.tags);
     if (n >= 1 && n <= 36 && !byNumber.has(n)) byNumber.set(n, f);
@@ -346,23 +397,25 @@ function holeStatus() {
   const rows = [];
   for (let n = 1; n <= top; n++) {
     const line = byNumber.get(n);
-    if (!line) { rows.push({ n }); continue; }
-    const start = line.points[0], end = line.points[line.points.length - 1];
-    const green = nearest(end, greens, GREEN_MATCH_M), tee = nearest(start, tees, TEE_MATCH_M);
-    rows.push({ n, line, green, tee, end, start, par: line.tags.par || "" });
+    rows.push(line ? { n, ...lineParts(line, ctx) } : { n });
   }
-  // Like the app: a green claimed by several holes stays with the hole whose
-  // line ends closest to it; the others fall back to their line's end.
+  // Like the app: a green claimed by several holes stays with the hole that
+  // picked it, else the one whose line ends closest; the others fall back to
+  // their line's end.
   const claims = new Map();
   for (const r of rows) if (r.green) claims.set(r.green.f.id, [...(claims.get(r.green.f.id) || []), r]);
+  const rank = (r) => (r.greenSet ? -1 : distance(r.end, r.green.c));
   for (const list of claims.values()) {
-    list.sort((a, b) => distance(a.end, a.green.c) - distance(b.end, b.green.c));
+    list.sort((a, b) => rank(a) - rank(b));
     for (const r of list.slice(1)) { r.lostGreen = r.green; r.green = null; }
   }
-  for (const r of rows) {
-    if (r.line) r.yards = Math.round(distance(r.tee ? r.tee.c : r.start, r.green ? r.green.c : r.end) * 1.0936);
-  }
+  for (const r of rows) if (r.line) r.yards = yardsOf(r);
   return rows;
+}
+
+/** Parts for any hole line, including one not used in the table. */
+function partsFor(line) {
+  return holeStatus().find((r) => r.line?.id === line.id) || lineParts(line, shapeContext());
 }
 
 // MARK: Rendering
@@ -380,6 +433,15 @@ function render() {
   // green: greens and tees go on top so they stay clickable.
   const layer = { fairway: 0, hole: 1, green: 2, tee: 3 };
   const list = features().sort((a, b) => (layer[a.tags.golf] ?? 0) - (layer[b.tags.golf] ?? 0));
+  // The selected hole's green, tee and fairways get a white outline.
+  const sel = list.find((f) => f.id === selected && f.tags.golf === "hole" && !f.removed);
+  const parts = new Set();
+  if (sel && edit) {
+    const p = partsFor(sel);
+    if (p.green) parts.add(p.green.f.id);
+    if (p.tee) parts.add(p.tee.f.id);
+    for (const fw of p.fairways) parts.add(fw.f.id);
+  }
   for (const f of list) {
     const golf = f.tags.golf;
     const base = STYLE[golf];
@@ -389,9 +451,15 @@ function render() {
     if (golf === "hole" && f.inScope && !holeNumber(f.tags)) Object.assign(style, { color: "#ff9f0a", dashArray: "6 5" });
     if (f.source === "yours") Object.assign(style, { weight: base.weight + 1.5 });
     if (f.removed) Object.assign(style, { color: "#ff453a", fillColor: "#ff453a", dashArray: "4 6", fillOpacity: 0.05 });
+    // While picking: candidates blue, the hole's current ones white.
+    if (picking && golf === picking.kind && !f.removed) Object.assign(style, { color: "#0a84ff", weight: base.weight + 1.5, opacity: 1 });
+    if (parts.has(f.id)) Object.assign(style, { color: "#ffffff", weight: base.weight + 2, opacity: 1 });
     if (f.id === selected) Object.assign(style, { color: "#ff2d55", weight: base.weight + 2 });
     const shape = golf === "hole" ? L.polyline(f.points, style) : L.polygon(f.points, style);
-    shape.on("click", (event) => { if (tool === "select") { L.DomEvent.stop(event); select(f.id); } });
+    shape.on("click", (event) => {
+      if (picking) { L.DomEvent.stop(event); pickFeature(f); }
+      else if (tool === "select") { L.DomEvent.stop(event); select(f.id); }
+    });
     shape.addTo(featureLayer);
     if (golf === "hole" && f.inScope && !f.removed) {
       const n = holeNumber(f.tags);
@@ -412,8 +480,10 @@ function renderTable() {
   for (const row of holeStatus()) {
     const tr = document.createElement("tr");
     const mark = (ok) => ok ? `<span class="ok">✓</span>` : `<span class="no">—</span>`;
+    const set = (ok, isSet) => ok && isSet ? `<span class="set" title="Picked">✓</span>` : mark(ok);
     tr.innerHTML = `<td>${row.n}</td><td>${row.par || ""}</td><td>${row.yards || ""}</td>` +
-      `<td>${mark(row.line)}</td><td>${mark(row.green)}</td><td>${mark(row.tee)}</td>`;
+      `<td>${mark(row.line)}</td><td>${set(row.green, row.greenSet)}</td><td>${set(row.tee, row.teeSet)}</td>` +
+      `<td>${row.line ? (row.fairwaysSet ? `<span class="set" title="Picked">${row.fairways.length}</span>` : row.fairways.length || "") : ""}</td>`;
     tr.onclick = () => {
       if (row.line) { select(row.line.id); map.fitBounds(L.latLngBounds(row.line.points), { padding: [80, 80], maxZoom: 18 }); }
     };
@@ -449,6 +519,22 @@ function renderSelection() {
   $("sel-reverse").hidden = !isHole || f.removed;
   $("sel-ref").value = holeNumber(f.tags) || "";
   $("sel-par").value = f.tags.par || "";
+  $("sel-assign").hidden = !isHole || f.removed;
+  if (isHole && !f.removed) {
+    const p = partsFor(f);
+    const describe = (shape, isSet, lost) => shape ? (isSet ? "Picked" : "Nearest") + (shape.f.source === "yours" ? " (yours)" : "")
+      : lost ? "Taken by a closer hole" : "None";
+    $("as-green").textContent = describe(p.green, p.greenSet, p.lostGreen);
+    $("as-tee").textContent = describe(p.tee, p.teeSet);
+    $("as-fairway").textContent = p.fairways.length ? `${p.fairways.length} ${p.fairwaysSet ? "picked" : "along the line"}` : (p.fairwaysSet ? "None (picked)" : "None");
+    document.querySelectorAll("[data-auto]").forEach((b) => (b.disabled = !assignedIds(f, b.dataset.auto)));
+  }
+  $("pick-bar").hidden = !picking;
+  if (picking) {
+    $("pick-hint").textContent = picking.kind === "fairway"
+      ? "Click fairways to add (blue) or remove (white) them for this hole."
+      : `Click the ${picking.kind} (blue) for this hole.`;
+  }
   $("sel-area-fields").hidden = isHole || f.removed;
   $("sel-kind").value = f.tags.golf;
   $("sel-match").textContent = isHole ? "" : matchText(f);
@@ -461,10 +547,16 @@ function renderSelection() {
  *  tee to the line starting within 150 m. */
 function matchText(f) {
   const kind = f.tags.golf;
-  if (kind !== "green" && kind !== "tee") return "Fairways are only drawn on the map. If this is really a green or tee, change it above.";
-  if (!f.inScope) return "Belongs to a neighbouring course.";
+  if (kind === "fairway") {
+    const holes = holeStatus().filter((r) => r.fairways?.some((s) => s.f.id === f.id)).map((r) => r.n);
+    return (holes.length ? `Part of hole ${holes.join(", ")}.` : "Not part of any hole.") +
+      " To change that, select the hole and pick its fairways. If this is really a green or tee, change it above.";
+  }
   const status = holeStatus();
   const rows = status.filter((r) => r[kind]?.f.id === f.id).map((r) => r.n);
+  const picked = status.filter((r) => r[kind]?.f.id === f.id && r[kind + "Set"]).map((r) => r.n);
+  if (picked.length) return `Picked as the ${kind} of hole ${picked.join(", ")}.`;
+  if (!f.inScope) return "Belongs to a neighbouring course. Select a hole and pick this to use it anyway.";
   const lost = status.filter((r) => r.lostGreen?.f.id === f.id).map((r) => r.n);
   const also = lost.length ? ` Hole ${lost.join(", ")} also ends near it but is farther away, so has no green.` : "";
   if (rows.length) return `Used as the ${kind} of hole ${rows.join(", ")}.${also}`;
@@ -474,6 +566,7 @@ function matchText(f) {
 }
 
 function select(id) {
+  if (picking && id !== picking.hole) picking = null;
   selected = id;
   render();
 }
@@ -504,6 +597,35 @@ function setTags(id, tags) {
 $("sel-ref").addEventListener("change", (e) => setTags(selected, { ref: e.target.value }));
 $("sel-par").addEventListener("change", (e) => setTags(selected, { par: e.target.value }));
 $("sel-kind").addEventListener("change", (e) => setTags(selected, { golf: e.target.value }));
+
+// MARK: A hole's green, tee and fairways
+
+document.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => {
+  setTool("select");
+  picking = { kind: b.dataset.pick, hole: selected };
+  render();
+}));
+document.querySelectorAll("[data-auto]").forEach((b) => (b.onclick = () => {
+  picking = null;
+  setTags(selected, { [ASSIGN[b.dataset.auto]]: "" });
+}));
+$("pick-done").onclick = () => { picking = null; render(); };
+
+function pickFeature(f) {
+  const { kind, hole } = picking;
+  if (f.tags.golf !== kind || f.removed) return setStatus(`That's not a ${kind}. Click a blue one, or Done.`);
+  const line = features().find((x) => x.id === hole);
+  if (kind === "fairway") {
+    // Start from what the hole uses now, so picking adds to it.
+    const current = assignedIds(line, "fairway") ?? partsFor(line).fairways.map((s) => s.f.id);
+    const next = current.includes(f.id) ? current.filter((id) => id !== f.id) : current.concat(f.id);
+    setTags(hole, { [ASSIGN.fairway]: next.join(";") || ";" });
+  } else {
+    picking = null;
+    setTags(hole, { [ASSIGN[kind]]: String(f.id) });
+    setStatus(`Hole ${holeNumber(line.tags) || ""} now uses that ${kind}.`);
+  }
+}
 // OpenStreetMap lines sometimes run green to tee. Edits can't change an OSM
 // way's geometry, so a reversed OSM line is removed and replaced by a copy.
 $("sel-reverse").onclick = () => {
@@ -554,12 +676,17 @@ const HINTS = {
 };
 
 function setTool(name) {
+  // Drawing a green or tee with a hole selected assigns it to that hole.
+  const hole = features().find((f) => f.id === selected && f.tags.golf === "hole" && !f.removed);
+  drawFor = (name === "green" || name === "tee") && hole ? hole.id : null;
+  if (picking) { picking = null; if (course) render(); }
   tool = name;
   drawing = [];
   drawLayer.clearLayers();
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === name));
   $("draw-bar").hidden = name === "select";
-  $("draw-hint").textContent = HINTS[name] || "";
+  const forHole = drawFor !== null && features().find((f) => f.id === drawFor);
+  $("draw-hint").textContent = (HINTS[name] || "") + (forHole && name !== "select" ? ` It becomes hole ${holeNumber(forHole.tags) || "?"}'s ${name}.` : "");
   map.getContainer().style.cursor = name === "select" ? "" : "crosshair";
   if (name === "select") map.doubleClickZoom.enable(); else map.doubleClickZoom.disable();
 }
@@ -567,6 +694,7 @@ function setTool(name) {
 document.querySelectorAll(".tool").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
 
 map.on("click", (e) => {
+  if (picking) return;
   if (tool === "select") { if (selected !== null) select(null); return; }
   if (!edit) return;
   drawing.push([e.latlng.lat, e.latlng.lng]);
@@ -602,8 +730,16 @@ function finishDrawing() {
   }
   const id = nextId();
   edit.added.push({ id, tags, geometry: geometry.map(([lat, lon]) => ({ lat: +lat.toFixed(7), lon: +lon.toFixed(7) })) });
-  const kept = tool;
+  const kept = tool, hole = drawFor;
   setTool("select");
+  if (hole !== null && (kept === "green" || kept === "tee")) {
+    // Stay on the hole, so its tee can be drawn next.
+    selected = hole;
+    setTags(hole, { [ASSIGN[kept]]: String(id) });
+    const line = features().find((f) => f.id === hole);
+    setStatus(`Added as hole ${holeNumber(line.tags) || "?"}'s ${kept}.`);
+    return;
+  }
   selected = id;
   changed();
   if (kept === "hole") setStatus("Hole added. Check its number and par on the left.");
@@ -614,7 +750,7 @@ $("draw-cancel").onclick = () => setTool("select");
 
 document.addEventListener("keydown", (e) => {
   if (e.target.matches("input, select, textarea")) return;
-  if (e.key === "Escape") setTool("select");
+  if (e.key === "Escape") { if (picking) { picking = null; render(); } else setTool("select"); }
   else if (e.key === "Enter" && tool !== "select") finishDrawing();
   else if (e.key === "Backspace" && drawing.length) { drawing.pop(); redrawSketch(); e.preventDefault(); }
   else if ((e.key === "Delete" || e.key === "Backspace") && selected !== null && tool === "select") $("sel-delete").click();

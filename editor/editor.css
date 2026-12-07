@@ -83,3 +83,15 @@ dialog label { display: block; margin: 8px 0 0; }
 }
 .hole-label.unnumbered { background: #ff9f0a; }
 .hole-label::before { display: none; }
+
+#sel-assign { margin-top: 10px; border-top: 1px solid #f0f0f3; padding-top: 8px; }
+.assign-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.assign-row b { width: 62px; font-weight: 600; font-size: 13px; }
+.assign-row span { flex: 1; font-size: 12px; color: #6e6e73; }
+.assign-row button { padding: 2px 8px; font-size: 12px; margin: 0; }
+.assign-row button.link { padding: 2px 4px; }
+#sel-hole-fields label { margin-bottom: 4px; }
+#pick-bar { margin-top: 8px; padding: 8px; border-radius: 6px; background: #e8f4ff; display: flex; gap: 8px; align-items: center; }
+#pick-bar span { flex: 1; font-size: 12px; }
+#pick-bar[hidden], #sel-assign[hidden] { display: none; }
+.set { color: #0a66d0; font-weight: 700; }
