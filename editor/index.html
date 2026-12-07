@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fairway course editor</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<aside id="panel">
+  <header>
+    <h1>Fairway course editor</h1>
+    <button id="settings-button" class="link" title="GitHub token">Settings</button>
+  </header>
+
+  <section id="picker">
+    <input id="search" type="search" placeholder="Find a course by name…" autocomplete="off">
+    <ul id="results"></ul>
+    <p class="hint" id="index-status">Loading course list…</p>
+  </section>
+
+  <section id="course" hidden>
+    <div class="course-title">
+      <h2 id="course-name"></h2>
+      <button id="close-course" class="link">Change</button>
+    </div>
+    <p class="hint" id="course-summary"></p>
+
+    <div class="tools" role="toolbar">
+      <button data-tool="select" class="tool active" title="Click a feature to edit it (S)">Select</button>
+      <button data-tool="hole" class="tool" title="Click the tee, any dogleg points, then the green (H)">Hole line</button>
+      <button data-tool="green" class="tool" title="Outline the green, or one click for a quick round green (G)">Green</button>
+      <button data-tool="tee" class="tool" title="Outline the tee box, or one click for a quick tee (T)">Tee</button>
+    </div>
+    <div id="draw-bar" hidden>
+      <span id="draw-hint"></span>
+      <button id="draw-finish">Finish</button>
+      <button id="draw-cancel" class="link">Cancel</button>
+    </div>
+
+    <div id="selection" hidden>
+      <h3 id="sel-title"></h3>
+      <p class="hint" id="sel-source"></p>
+      <div id="sel-hole-fields">
+        <label>Hole <input id="sel-ref" type="number" min="1" max="36"></label>
+        <label>Par
+          <select id="sel-par">
+            <option value="">auto</option><option>3</option><option>4</option><option>5</option><option>6</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <button id="sel-delete" class="danger">Remove</button>
+        <button id="sel-restore" hidden>Restore</button>
+      </div>
+    </div>
+
+    <table id="holes">
+      <thead><tr><th>Hole</th><th>Par</th><th>Yds</th><th>Line</th><th>Green</th><th>Tee</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="hint">Status uses the app's rules: green within 180 m of the line's end, tee within 150 m of its start.
+      Grey features belong to a neighbouring course.</p>
+  </section>
+
+  <footer id="save-bar" hidden>
+    <span id="dirty"></span>
+    <div class="row">
+      <button id="download" class="link">Download</button>
+      <button id="save" class="primary">Save</button>
+    </div>
+    <p id="status" class="hint"></p>
+  </footer>
+</aside>
+
+<main id="map"></main>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2>GitHub access</h2>
+    <p>Saving commits your edits to <b id="repo-name"></b>, which publishes them in a few minutes.</p>
+    <p>Create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a>
+      while signed in as the repo's owner: Repository access → only this repo; Permissions → Contents: Read and write.</p>
+    <label>Token <input id="token" type="password" autocomplete="off" spellcheck="false"></label>
+    <p class="hint">Kept only in this browser (local storage). Leave empty to sign out.</p>
+    <div class="row">
+      <button value="cancel" class="link">Cancel</button>
+      <button id="token-save" value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="editor.js"></script>
+</body>
+</html>

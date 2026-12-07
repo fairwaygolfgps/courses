@@ -1,0 +1,630 @@
+// Fairway course editor (issue #4).
+//
+// Loads a course's features live from OpenStreetMap (the same query the app
+// makes), overlays your saved edits from this repo, and lets you number hole
+// lines and add holes, greens and tees. Saving commits
+// edits/<type>/<id>.json to the repo, and the build publishes it.
+"use strict";
+
+const REPO = "fairwaygolfgps/courses";
+const BRANCH = "main";
+const OVERPASS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  "https://overpass.openstreetmap.fr/api/interpreter",
+];
+const FEATURES = ["hole", "green", "tee", "fairway"];
+// Same thresholds as the app (OSMImporter).
+const GREEN_MATCH_M = 180, TEE_MATCH_M = 150, BOUNDARY_MARGIN_M = 100, FALLBACK_RADIUS_M = 2500;
+const TOKEN_KEY = "fairwayEditorToken";
+
+const $ = (id) => document.getElementById(id);
+
+// MARK: State
+
+let index = [];            // [type, id, name, lat, lon, holes]
+let course = null;         // {type, id, name, center: [lat, lon]}
+let osm = new Map();       // id -> OSM feature {id, tags, points: [[lat, lon]], inScope}
+let edit = null;           // the edit document being worked on
+let editSha = null;        // its blob sha in the repo, for updates
+let dirty = false;
+let selected = null;       // feature id
+let tool = "select";
+let drawing = [];          // [[lat, lon]] while drawing
+
+// MARK: Map
+
+const map = L.map("map", { zoomControl: true, maxZoom: 21 }).setView([30, -40], 3);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 21, maxNativeZoom: 19,
+  attribution: "Imagery © Esri, Maxar, Earthstar Geographics · Data © OpenStreetMap contributors (ODbL)",
+}).addTo(map);
+const featureLayer = L.layerGroup().addTo(map);
+const drawLayer = L.layerGroup().addTo(map);
+
+// MARK: Geometry (ported from OSMImporter.swift)
+
+function distance(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * rad, dLon = (b[1] - a[1]) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function centroid(points) {
+  const ring = points.length > 1 && distance(points[0], points[points.length - 1]) < 1 ? points.slice(0, -1) : points;
+  const lat = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+  const lon = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+  return [lat, lon];
+}
+
+function stitch(polylines) {
+  const remaining = polylines.filter((p) => p.length >= 2).map((p) => p.slice());
+  const rings = [];
+  while (remaining.length) {
+    let ring = remaining.shift();
+    let extended = true;
+    while (extended) {
+      extended = false;
+      if (ring.length > 2 && distance(ring[0], ring[ring.length - 1]) < 15) break;
+      for (let i = 0; i < remaining.length; i++) {
+        const line = remaining[i];
+        const start = ring[0], end = ring[ring.length - 1];
+        if (distance(end, line[0]) < 15) ring = ring.concat(line.slice(1));
+        else if (distance(end, line[line.length - 1]) < 15) ring = ring.concat(line.slice().reverse().slice(1));
+        else if (distance(start, line[line.length - 1]) < 15) ring = line.slice(0, -1).concat(ring);
+        else if (distance(start, line[0]) < 15) ring = line.slice().reverse().slice(0, -1).concat(ring);
+        else continue;
+        remaining.splice(i, 1);
+        extended = true;
+        break;
+      }
+    }
+    if (ring.length >= 4 && distance(ring[0], ring[ring.length - 1]) < 25) rings.push(ring);
+  }
+  return rings;
+}
+
+function inside(point, ring) {
+  let result = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if ((a[0] > point[0]) !== (b[0] > point[0])) {
+      const crossing = (b[1] - a[1]) * (point[0] - a[0]) / (b[0] - a[0]) + a[1];
+      if (point[1] < crossing) result = !result;
+    }
+  }
+  return result;
+}
+
+function distanceToRing(point, ring) {
+  const latScale = 111320, lonScale = 111320 * Math.cos(point[0] * Math.PI / 180);
+  let best = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const px = (point[1] - a[1]) * lonScale, py = (point[0] - a[0]) * latScale;
+    const bx = (b[1] - a[1]) * lonScale, by = (b[0] - a[0]) * latScale;
+    const len2 = bx * bx + by * by;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / len2));
+    best = Math.min(best, Math.hypot(px - t * bx, py - t * by));
+  }
+  return best;
+}
+
+/** A rough circle, for a one-click green or tee. */
+function circle(center, radius, sides = 14) {
+  const pts = [];
+  const latM = 111320, lonM = 111320 * Math.cos(center[0] * Math.PI / 180);
+  for (let i = 0; i < sides; i++) {
+    const a = (2 * Math.PI * i) / sides;
+    pts.push([center[0] + (radius * Math.sin(a)) / latM, center[1] + (radius * Math.cos(a)) / lonM]);
+  }
+  pts.push(pts[0]);
+  return pts;
+}
+
+function holeNumber(tags) {
+  for (const key of ["ref", "name"]) {
+    const digits = (tags[key] || "").replace(/\D/g, "");
+    if (digits) return parseInt(digits, 10);
+  }
+  return 0;
+}
+
+// MARK: Course list
+
+async function loadIndex() {
+  try {
+    const response = await fetch("../index.json", { cache: "no-cache" });
+    const data = await response.json();
+    index = data.courses.slice().sort((a, b) => a[2].localeCompare(b[2]));
+    $("index-status").textContent = `${index.length.toLocaleString()} courses · data from ${data.generated.slice(0, 10)}`;
+  } catch (error) {
+    $("index-status").textContent = "Couldn't load the course list.";
+  }
+}
+
+function fold(text) {
+  return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+function showResults() {
+  const tokens = fold($("search").value).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const list = $("results");
+  list.innerHTML = "";
+  if (!tokens.length) return;
+  const matches = index.filter((c) => { const n = fold(c[2]); return tokens.every((t) => n.includes(t)); }).slice(0, 60);
+  for (const c of matches) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span></span><small></small>`;
+    li.firstChild.textContent = c[2];
+    li.lastChild.textContent = c[5] ? `${c[5]} numbered holes` : "No holes mapped";
+    li.onclick = () => openCourse(c);
+    list.appendChild(li);
+  }
+  if (!matches.length) list.innerHTML = `<li class="hint">No courses match.</li>`;
+}
+
+// MARK: Loading a course
+
+async function overpass(query) {
+  let lastError;
+  for (const server of OVERPASS) {
+    try {
+      const response = await fetch(server, { method: "POST", body: new URLSearchParams({ data: query }) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (data.remark && !data.elements?.length) throw new Error(data.remark);
+      return data.elements;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+async function openCourse(entry) {
+  if (dirty && !confirm("Discard unsaved changes?")) return;
+  const [type, id, name, lat, lon] = entry;
+  course = { type, id, name, center: [lat, lon] };
+  edit = null; editSha = null; dirty = false; selected = null; osm = new Map();
+  $("picker").hidden = true;
+  $("course").hidden = false;
+  $("save-bar").hidden = false;
+  $("course-name").textContent = name;
+  setStatus("Loading from OpenStreetMap…");
+  map.setView(course.center, 16);
+  render();
+
+  // Same query as OSMImporter.importCourse: the outline, and every golf
+  // feature in a generous box around it.
+  const r = 4500, dLat = r / 111320, dLon = r / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const bbox = `${lat - dLat},${lon - dLon},${lat + dLat},${lon + dLon}`;
+  const query = `[out:json][timeout:45];(${type}(id:${id});` +
+    FEATURES.map((g) => `way["golf"="${g}"](${bbox});`).join("") + `);out geom;`;
+  try {
+    const [elements, saved] = await Promise.all([overpass(query), loadEdit()]);
+    const outline = elements.find((e) => e.type === type && e.id === id);
+    const rings = outline ? boundaryRings(outline) : [];
+    for (const e of elements) {
+      const golf = e.tags?.golf;
+      if (!FEATURES.includes(golf) || !e.geometry) continue;
+      osm.set(e.id, { id: e.id, tags: e.tags, points: e.geometry.map((p) => [p.lat, p.lon]) });
+    }
+    markScope(rings);
+    edit = saved || { version: 1, course: { type, id, name }, tags: {}, removed: [], added: [] };
+    if (outline) drawOutline(rings, outline);
+    fitCourse();
+    setStatus(saved ? "Loaded your saved edits." : "");
+  } catch (error) {
+    setStatus(`Couldn't load the course: ${error.message}. Try again in a minute.`);
+    edit = { version: 1, course: { type, id, name }, tags: {}, removed: [], added: [] };
+  }
+  render();
+}
+
+function boundaryRings(outline) {
+  const lines = [];
+  if (outline.type === "way" && outline.geometry?.length >= 4) {
+    const pts = outline.geometry.map((p) => [p.lat, p.lon]);
+    if (distance(pts[0], pts[pts.length - 1]) < 15) lines.push(pts);
+  } else if (outline.type === "relation") {
+    for (const m of outline.members || []) {
+      if (m.type === "way" && (!m.role || m.role === "outer") && m.geometry?.length >= 2) {
+        lines.push(m.geometry.map((p) => [p.lat, p.lon]));
+      }
+    }
+  }
+  return stitch(lines);
+}
+
+/** Which OSM features the app would count as this course's (same rules). */
+function markScope(rings) {
+  const inRings = (f) => f.points.some((p) => rings.some((r) => inside(p, r) || distanceToRing(p, r) <= BOUNDARY_MARGIN_M));
+  let scoped = rings.length ? [...osm.values()].filter(inRings) : [];
+  if (!scoped.some((f) => f.tags.golf === "hole")) {
+    scoped = [...osm.values()].filter((f) => f.points.some((p) => distance(course.center, p) <= FALLBACK_RADIUS_M));
+  }
+  const ids = new Set(scoped.map((f) => f.id));
+  for (const f of osm.values()) f.inScope = ids.has(f.id);
+}
+
+let outlineLayer = null;
+function drawOutline(rings, outline) {
+  if (outlineLayer) outlineLayer.remove();
+  if (rings.length) {
+    outlineLayer = L.polygon(rings, { color: "#fff", weight: 2, dashArray: "6 6", fill: false, interactive: false }).addTo(map);
+  } else if (outline.type === "node") {
+    outlineLayer = L.circleMarker([outline.lat, outline.lon], { radius: 6, color: "#fff" }).addTo(map);
+  }
+}
+
+function fitCourse() {
+  const pts = features().filter((f) => f.inScope !== false).flatMap((f) => f.points);
+  if (outlineLayer && outlineLayer.getBounds) map.fitBounds(outlineLayer.getBounds(), { padding: [20, 20] });
+  else if (pts.length) map.fitBounds(L.latLngBounds(pts), { padding: [20, 20] });
+}
+
+async function loadEdit() {
+  const path = `edits/${course.type}/${course.id}.json`;
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token) {
+    const response = await fetch(`https://api.github.com/repos/${REPO}/contents/${path}?ref=${BRANCH}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }, cache: "no-store",
+    });
+    if (response.status === 404) return null;
+    if (response.ok) {
+      const file = await response.json();
+      editSha = file.sha;
+      const bytes = Uint8Array.from(atob(file.content.replace(/\n/g, "")), (c) => c.charCodeAt(0));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+  }
+  // No token, or the API refused: the published copy (may lag a few minutes).
+  const response = await fetch(`../${path}`, { cache: "no-cache" });
+  return response.ok ? response.json() : null;
+}
+
+// MARK: Features with edits applied
+
+/** Every feature as shown: OSM with tag changes, plus yours. */
+function features() {
+  if (!edit) return [...osm.values()].map((f) => ({ ...f, source: "osm" }));
+  const removed = new Set(edit.removed);
+  const list = [];
+  for (const f of osm.values()) {
+    const change = edit.tags[String(f.id)];
+    let tags = f.tags;
+    if (change) {
+      tags = { ...tags };
+      for (const [k, v] of Object.entries(change)) { if (v === "" || v == null) delete tags[k]; else tags[k] = v; }
+    }
+    list.push({ ...f, tags, source: "osm", removed: removed.has(f.id) });
+  }
+  for (const a of edit.added) {
+    list.push({ id: a.id, tags: a.tags, points: a.geometry.map((p) => [p.lat, p.lon]), source: "yours", inScope: true });
+  }
+  return list;
+}
+
+/** Per hole number: the line, matched green and tee, as the app would. */
+function holeStatus() {
+  const live = features().filter((f) => f.inScope && !f.removed);
+  const greens = live.filter((f) => f.tags.golf === "green").map((f) => ({ f, c: centroid(f.points) }));
+  const tees = live.filter((f) => f.tags.golf === "tee").map((f) => ({ f, c: centroid(f.points) }));
+  const nearest = (point, shapes, max) => {
+    let best = null, bestD = Infinity;
+    for (const s of shapes) { const d = distance(point, s.c); if (d < bestD) { best = s; bestD = d; } }
+    return bestD <= max ? best : null;
+  };
+  const byNumber = new Map();
+  for (const f of live) {
+    if (f.tags.golf !== "hole") continue;
+    const n = holeNumber(f.tags);
+    if (n >= 1 && n <= 36 && !byNumber.has(n)) byNumber.set(n, f);
+  }
+  const top = Math.max(18, ...byNumber.keys());
+  const rows = [];
+  for (let n = 1; n <= top; n++) {
+    const line = byNumber.get(n);
+    if (!line) { rows.push({ n }); continue; }
+    const start = line.points[0], end = line.points[line.points.length - 1];
+    const green = nearest(end, greens, GREEN_MATCH_M), tee = nearest(start, tees, TEE_MATCH_M);
+    const yards = Math.round(distance(tee ? tee.c : start, green ? green.c : end) * 1.0936);
+    rows.push({ n, line, green, tee, yards, par: line.tags.par || "" });
+  }
+  return rows;
+}
+
+// MARK: Rendering
+
+const STYLE = {
+  hole: { color: "#ffd60a", weight: 3 },
+  green: { color: "#34c759", fillColor: "#34c759", fillOpacity: 0.35, weight: 2 },
+  tee: { color: "#64d2ff", fillColor: "#64d2ff", fillOpacity: 0.4, weight: 2 },
+  fairway: { color: "#a8e063", fillColor: "#a8e063", fillOpacity: 0.12, weight: 1 },
+};
+
+function render() {
+  featureLayer.clearLayers();
+  const list = features();
+  for (const f of list) {
+    const golf = f.tags.golf;
+    const base = STYLE[golf];
+    if (!base) continue;
+    const style = { ...base };
+    if (!f.inScope) Object.assign(style, { color: "#8e8e93", fillColor: "#8e8e93", opacity: 0.6 });
+    if (golf === "hole" && f.inScope && !holeNumber(f.tags)) Object.assign(style, { color: "#ff9f0a", dashArray: "6 5" });
+    if (f.source === "yours") Object.assign(style, { weight: base.weight + 1.5 });
+    if (f.removed) Object.assign(style, { color: "#ff453a", fillColor: "#ff453a", dashArray: "4 6", fillOpacity: 0.05 });
+    if (f.id === selected) Object.assign(style, { color: "#ff2d55", weight: base.weight + 2 });
+    const shape = golf === "hole" ? L.polyline(f.points, style) : L.polygon(f.points, style);
+    shape.on("click", (event) => { if (tool === "select") { L.DomEvent.stop(event); select(f.id); } });
+    shape.addTo(featureLayer);
+    if (golf === "hole" && f.inScope && !f.removed) {
+      const n = holeNumber(f.tags);
+      L.marker(f.points[0], { opacity: 0, interactive: false })
+        .bindTooltip(n ? String(n) : "?", { permanent: true, direction: "center", className: `hole-label${n ? "" : " unnumbered"}` })
+        .addTo(featureLayer);
+    }
+  }
+  renderTable();
+  renderSelection();
+  renderSummary();
+}
+
+function renderTable() {
+  const body = document.querySelector("#holes tbody");
+  body.innerHTML = "";
+  if (!edit) return;
+  for (const row of holeStatus()) {
+    const tr = document.createElement("tr");
+    const mark = (ok) => ok ? `<span class="ok">✓</span>` : `<span class="no">—</span>`;
+    tr.innerHTML = `<td>${row.n}</td><td>${row.par || ""}</td><td>${row.yards || ""}</td>` +
+      `<td>${mark(row.line)}</td><td>${mark(row.green)}</td><td>${mark(row.tee)}</td>`;
+    tr.onclick = () => {
+      if (row.line) { select(row.line.id); map.fitBounds(L.latLngBounds(row.line.points), { padding: [80, 80], maxZoom: 18 }); }
+    };
+    body.appendChild(tr);
+  }
+}
+
+function renderSummary() {
+  if (!edit) { $("course-summary").textContent = ""; return; }
+  const rows = holeStatus();
+  const lines = rows.filter((r) => r.line).length;
+  const greens = rows.filter((r) => r.green).length;
+  const tees = rows.filter((r) => r.tee).length;
+  const unnumbered = features().filter((f) => f.inScope && !f.removed && f.tags.golf === "hole" && !holeNumber(f.tags)).length;
+  let text = `${lines} hole lines · ${greens} greens · ${tees} tees matched`;
+  if (unnumbered) text += ` · ${unnumbered} unnumbered lines (orange) — click one to number it`;
+  $("course-summary").textContent = text;
+  const changes = edit.added.length + edit.removed.length + Object.keys(edit.tags).length;
+  $("dirty").textContent = dirty ? "Unsaved changes" : (changes ? `${changes} saved edit${changes === 1 ? "" : "s"}` : "No edits yet");
+  $("save").disabled = !dirty;
+}
+
+function renderSelection() {
+  const f = features().find((x) => x.id === selected);
+  $("selection").hidden = !f;
+  if (!f) return;
+  const kind = { hole: "Hole line", green: "Green", tee: "Tee", fairway: "Fairway" }[f.tags.golf];
+  $("sel-title").textContent = f.tags.golf === "hole" && holeNumber(f.tags) ? `${kind} ${holeNumber(f.tags)}` : kind;
+  $("sel-source").textContent = f.source === "yours" ? "Added by you" :
+    `OpenStreetMap way ${f.id}${f.inScope ? "" : " · belongs to a neighbouring course"}${f.removed ? " · removed" : ""}`;
+  $("sel-hole-fields").hidden = f.tags.golf !== "hole" || f.removed;
+  $("sel-ref").value = holeNumber(f.tags) || "";
+  $("sel-par").value = f.tags.par || "";
+  $("sel-delete").hidden = !!f.removed;
+  $("sel-restore").hidden = !f.removed;
+}
+
+function select(id) {
+  selected = id;
+  render();
+}
+
+// MARK: Editing
+
+function changed() {
+  dirty = true;
+  edit.updated = new Date().toISOString();
+  render();
+}
+
+function setTags(id, tags) {
+  if (id < 0) {
+    const a = edit.added.find((x) => x.id === id);
+    for (const [k, v] of Object.entries(tags)) { if (v === "") delete a.tags[k]; else a.tags[k] = v; }
+  } else {
+    const change = edit.tags[String(id)] || {};
+    const original = osm.get(id).tags;
+    for (const [k, v] of Object.entries(tags)) {
+      if ((original[k] || "") === v) delete change[k]; else change[k] = v;
+    }
+    if (Object.keys(change).length) edit.tags[String(id)] = change; else delete edit.tags[String(id)];
+  }
+  changed();
+}
+
+$("sel-ref").addEventListener("change", (e) => setTags(selected, { ref: e.target.value }));
+$("sel-par").addEventListener("change", (e) => setTags(selected, { par: e.target.value }));
+$("sel-delete").onclick = () => {
+  if (selected < 0) { edit.added = edit.added.filter((a) => a.id !== selected); selected = null; }
+  else if (!edit.removed.includes(selected)) edit.removed.push(selected);
+  changed();
+};
+$("sel-restore").onclick = () => { edit.removed = edit.removed.filter((id) => id !== selected); changed(); };
+
+function nextId() {
+  return Math.min(0, ...edit.added.map((a) => a.id)) - 1;
+}
+
+function lowestMissingHole() {
+  const rows = holeStatus();
+  return (rows.find((r) => !r.line) || { n: rows.length + 1 }).n;
+}
+
+// MARK: Drawing
+
+const HINTS = {
+  hole: "Click the tee, any dogleg points, then the middle of the green. Double-click or Finish to end.",
+  green: "Click around the green's edge, or click once in the middle for a quick round green. Then Finish.",
+  tee: "Click around the tee box, or click once for a quick tee. Then Finish.",
+};
+
+function setTool(name) {
+  tool = name;
+  drawing = [];
+  drawLayer.clearLayers();
+  document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === name));
+  $("draw-bar").hidden = name === "select";
+  $("draw-hint").textContent = HINTS[name] || "";
+  map.getContainer().style.cursor = name === "select" ? "" : "crosshair";
+  if (name === "select") map.doubleClickZoom.enable(); else map.doubleClickZoom.disable();
+}
+
+document.querySelectorAll(".tool").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+
+map.on("click", (e) => {
+  if (tool === "select") { if (selected !== null) select(null); return; }
+  if (!edit) return;
+  drawing.push([e.latlng.lat, e.latlng.lng]);
+  redrawSketch();
+});
+map.on("dblclick", (e) => {
+  if (tool === "select") return;
+  L.DomEvent.stop(e);
+  finishDrawing();
+});
+
+function redrawSketch() {
+  drawLayer.clearLayers();
+  const style = { ...STYLE[tool], dashArray: "4 4" };
+  if (drawing.length > 1) (tool === "hole" ? L.polyline(drawing, style) : L.polygon(drawing, style)).addTo(drawLayer);
+  for (const p of drawing) L.circleMarker(p, { radius: 4, color: "#fff", weight: 2, fillOpacity: 1 }).addTo(drawLayer);
+}
+
+function finishDrawing() {
+  // A double-click also lands two clicks on the same spot; drop repeats.
+  const pts = drawing.filter((p, i) => i === 0 || distance(p, drawing[i - 1]) > 0.5);
+  let geometry = null, tags = { golf: tool };
+  if (tool === "hole") {
+    if (pts.length < 2) return setStatus("A hole line needs at least the tee and the green.");
+    geometry = pts;
+    tags = { golf: "hole", ref: String(lowestMissingHole()) };
+  } else if (pts.length === 1) {
+    geometry = circle(pts[0], tool === "green" ? 13 : 6);
+  } else if (pts.length >= 3) {
+    geometry = pts.concat([pts[0]]);
+  } else {
+    return setStatus("Click at least three points, or just one for a quick shape.");
+  }
+  const id = nextId();
+  edit.added.push({ id, tags, geometry: geometry.map(([lat, lon]) => ({ lat: +lat.toFixed(7), lon: +lon.toFixed(7) })) });
+  const kept = tool;
+  setTool("select");
+  selected = id;
+  changed();
+  if (kept === "hole") setStatus("Hole added. Check its number and par on the left.");
+}
+
+$("draw-finish").onclick = finishDrawing;
+$("draw-cancel").onclick = () => setTool("select");
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, select, textarea")) return;
+  if (e.key === "Escape") setTool("select");
+  else if (e.key === "Enter" && tool !== "select") finishDrawing();
+  else if (e.key === "Backspace" && drawing.length) { drawing.pop(); redrawSketch(); e.preventDefault(); }
+  else if ((e.key === "Delete" || e.key === "Backspace") && selected !== null && tool === "select") $("sel-delete").click();
+  else if (!e.metaKey && !e.ctrlKey) {
+    const key = { s: "select", h: "hole", g: "green", t: "tee" }[e.key.toLowerCase()];
+    if (key && course) setTool(key);
+  }
+});
+
+// MARK: Saving
+
+function setStatus(text) { $("status").textContent = text; }
+
+function editJSON() {
+  return JSON.stringify(edit, null, 1) + "\n";
+}
+
+$("download").onclick = () => {
+  const blob = new Blob([editJSON()], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${course.id}.json`;
+  a.click();
+  setStatus(`Downloaded. To publish by hand, add it to edits/${course.type}/ in ${REPO}.`);
+};
+
+$("save").onclick = async () => {
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (!token) { openSettings(); return; }
+  $("save").disabled = true;
+  setStatus("Saving…");
+  const path = `edits/${course.type}/${course.id}.json`;
+  const bytes = new TextEncoder().encode(editJSON());
+  let binary = "";
+  bytes.forEach((b) => (binary += String.fromCharCode(b)));
+  const body = { message: `Edit ${course.name}`, content: btoa(binary), branch: BRANCH };
+  if (editSha) body.sha = editSha;
+  try {
+    const response = await fetch(`https://api.github.com/repos/${REPO}/contents/${path}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      const why = response.status === 409 || response.status === 422
+        ? "the saved copy changed elsewhere; reload the course and redo the change"
+        : response.status === 401 || response.status === 403 ? "GitHub refused the token (check it in Settings)" : result.message;
+      throw new Error(why);
+    }
+    editSha = result.content.sha;
+    dirty = false;
+    renderSummary();
+    $("status").innerHTML = `Saved. The app gets it in a few minutes, once the ` +
+      `<a href="https://github.com/${REPO}/actions" target="_blank" rel="noopener">build</a> finishes.`;
+  } catch (error) {
+    $("save").disabled = false;
+    setStatus(`Not saved: ${error.message}.`);
+  }
+};
+
+window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+// MARK: Settings
+
+function openSettings() {
+  $("repo-name").textContent = REPO;
+  $("token").value = localStorage.getItem(TOKEN_KEY) || "";
+  $("settings").showModal();
+}
+$("settings-button").onclick = openSettings;
+$("settings").addEventListener("close", () => {
+  if ($("settings").returnValue !== "save") return;
+  const value = $("token").value.trim();
+  if (value) localStorage.setItem(TOKEN_KEY, value); else localStorage.removeItem(TOKEN_KEY);
+  setStatus(value ? "Token saved in this browser." : "Signed out.");
+});
+
+// MARK: Navigation
+
+$("search").addEventListener("input", showResults);
+$("close-course").onclick = () => {
+  if (dirty && !confirm("Discard unsaved changes?")) return;
+  dirty = false; course = null; edit = null; osm = new Map(); selected = null;
+  if (outlineLayer) outlineLayer.remove();
+  setTool("select");
+  featureLayer.clearLayers();
+  $("course").hidden = true; $("save-bar").hidden = true; $("picker").hidden = false;
+  $("search").focus();
+};
+
+loadIndex();

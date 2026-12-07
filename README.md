@@ -12,6 +12,8 @@ Overpass servers for every user.
 | `index.json` | Every course in the covered regions: `[type, id, name, lat, lon, holes]`. `holes` = distinct numbered holes the app can use; 0 = outline only. |
 | `courses/<type>/<id>.json` | One course's outline plus its holes, greens, tees and fairways, in Overpass JSON. Only for courses with holes. |
 | `LICENSE.txt` | ODbL notice. |
+| `editor/` | The web editor (see below). |
+| `edits/<type>/<id>.json` | Your fixes, saved by the editor and applied by the build. |
 
 Each course file holds exactly what the app's own Overpass query keeps for that
 course (same boundary and distance rules as `OSMImporter.importCourse`), so the
@@ -22,6 +24,7 @@ app builds it with its existing code.
 ```sh
 python3 build.py                 # all regions in regions.json
 python3 build.py HK DO MX-ROO    # just these, for testing
+python3 build.py --offline       # reuse ./raw after changing edits
 python3 -m http.server 8765 -d site
 ```
 
@@ -37,12 +40,30 @@ GitHub Pages.
 Quintana Roo (Cancún, Riviera Maya) and Hong Kong. Add a region with an
 Overpass area filter, such as `area["ISO3166-1"="CA"]`.
 
-## Fixing a course
+## Editing courses
 
-Course gaps are fixed in OpenStreetMap itself (the iD editor at
-openstreetmap.org): trace each hole as a line from tee to green tagged
-`golf=hole` with `ref=<number>` and `par=<n>`, plus `golf=green` and `golf=tee`
-areas. The next weekly build picks it up.
+Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
+
+1. Find a course by name. Its holes, greens and tees load live from
+   OpenStreetMap, with your saved edits on top. The table shows each hole's
+   line, green and tee as the app will match them.
+2. Fix what's missing:
+   - **Number a hole line:** click an orange (unnumbered) line, set Hole and Par.
+   - **Hole line** tool: click the tee, any dogleg points, then the middle of the green.
+   - **Green / Tee** tools: click around the edge, or click once for a quick round one.
+   - **Remove** anything wrong; removed OpenStreetMap features can be restored.
+3. **Save** commits `edits/<type>/<id>.json` here, and the build publishes it
+   within a few minutes, from cached map data with no new OpenStreetMap queries.
+
+Keyboard: H hole, G green, T tee, S select, Enter finish, Backspace undo point, Esc cancel.
+
+Saving needs a fine-grained GitHub token, created while signed in as this
+repo's owner: Repository access → only this repo; Permissions → Contents: Read
+and write. Paste it under Settings in the editor; it stays in that browser.
+
+Edits apply on top of OpenStreetMap, so later OSM improvements still come
+through. A removed or renumbered OSM feature that changes upstream may need
+another look.
 
 ## License
 
