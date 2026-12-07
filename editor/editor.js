@@ -41,10 +41,31 @@ let drawFor = null;        // hole line a green or tee being drawn is assigned t
 // MARK: Map
 
 const map = L.map("map", { zoomControl: true, maxZoom: 21 }).setView([30, -40], 3);
-L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
-  maxZoom: 21, maxNativeZoom: 19,
-  attribution: "Imagery © Esri, Maxar, Earthstar Geographics · Data © OpenStreetMap contributors (ODbL)",
-}).addTo(map);
+// Imagery dates differ by source and place: when a course has changed, another
+// source may show the new layout.
+const DATA_CREDIT = " · Data © OpenStreetMap contributors (ODbL)";
+const imagery = {
+  "Esri": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 21, maxNativeZoom: 19,
+    attribution: "Imagery © Esri, Maxar, Earthstar Geographics" + DATA_CREDIT,
+  }),
+  "Esri Clarity": L.tileLayer("https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 21, maxNativeZoom: 19,
+    attribution: "Imagery © Esri, Maxar, Earthstar Geographics" + DATA_CREDIT,
+  }),
+  "USGS NAIP (US)": L.tileLayer.wms("https://imagery.nationalmap.gov/arcgis/services/USGSNAIPImagery/ImageServer/WMSServer", {
+    layers: "USGSNAIPImagery", format: "image/jpeg", maxZoom: 21,
+    attribution: "Imagery: USDA NAIP via USGS" + DATA_CREDIT,
+  }),
+  "New York State": L.tileLayer.wms("https://orthos.its.ny.gov/arcgis/services/wms/Latest/MapServer/WMSServer", {
+    layers: "0", format: "image/jpeg", maxZoom: 21,
+    attribution: "Imagery: NYS ITS GIS" + DATA_CREDIT,
+  }),
+};
+const savedImagery = localStorage.getItem("fairway-imagery");
+(imagery[savedImagery] || imagery["Esri"]).addTo(map);
+L.control.layers(imagery, null, { position: "topright" }).addTo(map);
+map.on("baselayerchange", e => localStorage.setItem("fairway-imagery", e.name));
 const featureLayer = L.layerGroup().addTo(map);
 const drawLayer = L.layerGroup().addTo(map);
 

@@ -47,7 +47,9 @@ Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
 1. Find a course by name. It opens from this site's copy (from the last
    build), with your saved edits on top; **Reload from OpenStreetMap** fetches
    it live instead, with neighbouring courses' features in grey, and keeps
-   unsaved changes. The table shows each hole's
+   unsaved changes. The layers button (top right of the map) switches the
+   satellite imagery: sources are photographed in different years, so when a
+   course has changed, try another one. The table shows each hole's
    line, green and tee as the app will match them.
 2. Fix what's missing:
    - **Number a hole line:** click an orange (unnumbered) line, set Hole and Par.
