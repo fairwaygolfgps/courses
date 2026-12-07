@@ -3,7 +3,8 @@
 # - Mondays: refetches regions whose cached OpenStreetMap data is from last
 #   week, about 1½–2 hours. "Run workflow" with refresh refetches everything.
 # - A push to edits/ or editor/ (a save in the web editor): rebuilds from the
-#   cached data with the edits applied, a few minutes.
+#   cached data with the edits applied, a few minutes. It never queries
+#   OpenStreetMap; regions not cached yet are left out until the next full run.
 # - Regions fetched less than a week ago are reused, so a rerun after a
 #   failure continues where it stopped.
 #
@@ -67,12 +68,16 @@ jobs:
           elif [ "${{ github.event_name }}" = "schedule" ]; then
             MAX_AGE=6        # weekly: anything from last week's run
           elif [ "${{ github.event_name }}" = "push" ]; then
-            MAX_AGE=9999     # editor save: only regions never fetched
+            MAX_AGE=cached   # editor save: no OpenStreetMap queries at all
           else
             MAX_AGE=7
           fi
-          echo "Cache: ${{ steps.cache.outputs.cache-matched-key || 'none' }}, max age $MAX_AGE days"
-          python3 -u build.py --out site --max-age "$MAX_AGE" $REGIONS
+          echo "Cache: ${{ steps.cache.outputs.cache-matched-key || 'none' }}, max age $MAX_AGE"
+          if [ "$MAX_AGE" = "cached" ]; then
+            python3 -u build.py --out site --cached-only $REGIONS
+          else
+            python3 -u build.py --out site --max-age "$MAX_AGE" $REGIONS
+          fi
 
       # Saved even when the build fails partway, so a rerun picks up where
       # it stopped. Each run only adds to or refreshes what it restored.

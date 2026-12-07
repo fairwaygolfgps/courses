@@ -28,6 +28,7 @@ Usage:
   python3 build.py HK DO               only these region ids (for testing)
   python3 build.py --max-age 0         refetch every region
   python3 build.py --max-age 9999      only fetch regions never fetched
+  python3 build.py --cached-only       no Overpass at all; skip uncached regions
   python3 build.py --out /tmp/site HK
 
 Data © OpenStreetMap contributors, available under the Open Database License.
@@ -234,16 +235,20 @@ def mark_fetched(raw_dir, region_id, when):
         json.dump({k: v.isoformat() for k, v in sorted(times.items())}, fh, indent=1)
 
 
-def load_region(region, raw_dir, max_age_days):
+def load_region(region, raw_dir, max_age_days, cached_only=False):
     """A region's elements: from raw/ while younger than max_age_days, else
-    fresh from Overpass (saved to raw/). Returns (elements, fetched_now)."""
+    fresh from Overpass (saved to raw/). Returns (elements, fetched_now).
+    With cached_only, any cached copy is used and a region never fetched is
+    skipped (None)."""
     path = os.path.join(raw_dir, f"{region['id']}.json.gz")
     fetched = fetched_times(raw_dir).get(region["id"])
     if os.path.exists(path) and fetched is not None:
         age = datetime.now(timezone.utc) - fetched
-        if age.total_seconds() < max_age_days * 86400:
+        if cached_only or age.total_seconds() < max_age_days * 86400:
             with gzip.open(path, "rt", encoding="utf-8") as fh:
                 return json.load(fh), False
+    if cached_only:
+        return None, False
     elements = overpass(region)
     os.makedirs(raw_dir, exist_ok=True)
     with gzip.open(path, "wt", encoding="utf-8") as fh:
@@ -362,13 +367,16 @@ def scope(outline, center, index):
     return [f for f in candidates if any(distance(center, p) <= FALLBACK_RADIUS_M for p in f["_pts"])]
 
 
-def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir):
+def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached_only=False):
     edits = load_edits(edits_dir)
     courses = {}   # (type, id) -> outline
     features = {}  # id -> feature way
     for n, region in enumerate(regions, 1):
         t0 = time.time()
-        elements, fetched = load_region(region, raw_dir, max_age_days)
+        elements, fetched = load_region(region, raw_dir, max_age_days, cached_only)
+        if elements is None:
+            print(f"[{n}/{len(regions)}] {region['id']}: not cached yet, skipped")
+            continue
         added = 0
         for e in elements:
             tags = e.get("tags", {})
@@ -452,6 +460,9 @@ def main():
     parser.add_argument("--max-age", type=float, default=7, metavar="DAYS",
                         help="refetch a region only when its raw data is older than this "
                              "(default 7; 0 refetches everything)")
+    parser.add_argument("--cached-only", action="store_true",
+                        help="never query Overpass: build from raw/ and skip regions not cached "
+                             "(used for editor saves)")
     args = parser.parse_args()
     with open(os.path.join(here, "regions.json")) as fh:
         regions = json.load(fh)
@@ -462,7 +473,7 @@ def main():
         if missing:
             sys.exit(f"Unknown regions: {', '.join(sorted(missing))}")
     build(regions, args.out, args.raw, args.max_age,
-          os.path.join(here, "edits"), os.path.join(here, "editor"))
+          os.path.join(here, "edits"), os.path.join(here, "editor"), args.cached_only)
 
 
 if __name__ == "__main__":
