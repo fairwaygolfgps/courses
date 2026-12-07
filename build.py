@@ -368,14 +368,14 @@ def added_feature(added):
 # MARK: Splitting into courses
 
 def pack(geometry):
-    """[{lat, lon}, ...] as microdegree deltas [lat0, lon0, dlat1, dlon1, ...],
-    about a quarter of the size. OSMImporter and the editor unpack it."""
+    """[{lat, lon}, ...] as deltas in 1e-7 degrees, OpenStreetMap's own precision: [lat0, lon0, dlat1, dlon1, ...],
+    about a quarter of the size, nothing rounded. OSMImporter and the editor unpack it."""
     out = []
     lat = lon = 0
     for p in geometry or []:
         if not p:
             continue
-        a, b = round(p["lat"] * 1e6), round(p["lon"] * 1e6)
+        a, b = round(p["lat"] * 1e7), round(p["lon"] * 1e7)
         out += [a - lat, b - lon]
         lat, lon = a, b
     return out

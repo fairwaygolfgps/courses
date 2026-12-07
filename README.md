@@ -10,7 +10,7 @@ Overpass servers for every user.
 | Path | What |
 |---|---|
 | `index.json` | Every course in the covered regions: `[type, id, name, lat, lon, holes]`. `holes` = distinct numbered holes the app can use; 0 = outline only. |
-| `courses/<type>/<id>.json` | Every course: its outline and its holes, greens, tees and fairways as fetched from OpenStreetMap (Overpass JSON with geometry packed as microdegree deltas in `g`: `[lat0, lon0, dlat1, dlon1, …]`), plus its edit in `edit`. The app and the editor both read it. |
+| `courses/<type>/<id>.json` | Every course: its outline and its holes, greens, tees and fairways as fetched from OpenStreetMap (Overpass JSON with geometry packed as deltas in 1e-7 degrees (full OSM precision) in `g`: `[lat0, lon0, dlat1, dlon1, …]`), plus its edit in `edit`. The app and the editor both read it. |
 | `LICENSE.txt` | ODbL notice. |
 | `editor/` | The web editor (see below). |
 | `edits/<type>/<id>.json` | Your fixes, saved by the editor and applied by the build. |

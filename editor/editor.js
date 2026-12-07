@@ -203,13 +203,13 @@ async function overpass(query) {
   throw lastError;
 }
 
-/** Hosted course files pack geometry as microdegree deltas. */
+/** Hosted course files pack geometry as deltas in 1e-7 degrees. */
 function unpack(packed) {
   const points = [];
   let lat = 0, lon = 0;
   for (let i = 0; i + 1 < packed.length; i += 2) {
     lat += packed[i]; lon += packed[i + 1];
-    points.push({ lat: lat / 1e6, lon: lon / 1e6 });
+    points.push({ lat: lat / 1e7, lon: lon / 1e7 });
   }
   return points;
 }
