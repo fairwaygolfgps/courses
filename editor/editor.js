@@ -203,45 +203,111 @@ async function overpass(query) {
   throw lastError;
 }
 
+/** Hosted course files pack geometry as microdegree deltas. */
+function unpack(packed) {
+  const points = [];
+  let lat = 0, lon = 0;
+  for (let i = 0; i + 1 < packed.length; i += 2) {
+    lat += packed[i]; lon += packed[i + 1];
+    points.push({ lat: lat / 1e6, lon: lon / 1e6 });
+  }
+  return points;
+}
+
+/** The course as the last build saw it: OpenStreetMap features as fetched
+ *  (before edits), from this site. Null if it has no file. */
+async function hostedElements(type, id) {
+  const response = await fetch(`../courses/${type}/${id}.json`, { cache: "no-cache" });
+  if (!response.ok) return null;
+  const data = await response.json();
+  if (data.version !== 2) return null;
+  for (const e of data.elements) {
+    if (e.g) { e.geometry = unpack(e.g); delete e.g; }
+    for (const m of e.members || []) if (m.g) { m.geometry = unpack(m.g); delete m.g; }
+  }
+  return { elements: data.elements, generated: data.generated };
+}
+
+/** Everything around the course, live: the same query the app makes when it
+ *  has no hosted copy. Includes neighbouring courses' features (grey). */
+async function liveElements(type, id, lat, lon) {
+  const r = 4500, dLat = r / 111320, dLon = r / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const bbox = `${lat - dLat},${lon - dLon},${lat + dLat},${lon + dLon}`;
+  const query = `[out:json][timeout:45];(${type}(id:${id});` +
+    FEATURES.map((g) => `way["golf"="${g}"](${bbox});`).join("") + `);out geom;`;
+  return overpass(query);
+}
+
+/** Replaces the map data, keeping the edit (saved or not) on top. */
+function useElements(elements) {
+  const { type, id } = course;
+  osm = new Map();
+  const outline = elements.find((e) => e.type === type && e.id === id);
+  const rings = outline ? boundaryRings(outline) : [];
+  for (const e of elements) {
+    const golf = e.tags?.golf;
+    if (!FEATURES.includes(golf) || !e.geometry) continue;
+    osm.set(e.id, { id: e.id, tags: e.tags, points: e.geometry.map((p) => [p.lat, p.lon]) });
+  }
+  markScope(rings);
+  if (outline) drawOutline(rings, outline);
+}
+
+function showSource(text) {
+  $("data-source").textContent = text;
+}
+
 async function openCourse(entry) {
   if (dirty && !confirm("Discard unsaved changes?")) return;
   const [type, id, name, lat, lon] = entry;
   course = { type, id, name, center: [lat, lon] };
   edit = null; editSha = null; dirty = false; selected = null; osm = new Map();
+  if (outlineLayer) { outlineLayer.remove(); outlineLayer = null; }
   $("picker").hidden = true;
   $("course").hidden = false;
   $("save-bar").hidden = false;
   $("course-name").textContent = name;
-  setStatus("Loading from OpenStreetMap…");
+  showSource("");
+  setStatus("Loading…");
   map.setView(course.center, 16);
   render();
 
-  // Same query as OSMImporter.importCourse: the outline, and every golf
-  // feature in a generous box around it.
-  const r = 4500, dLat = r / 111320, dLon = r / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
-  const bbox = `${lat - dLat},${lon - dLon},${lat + dLat},${lon + dLon}`;
-  const query = `[out:json][timeout:45];(${type}(id:${id});` +
-    FEATURES.map((g) => `way["golf"="${g}"](${bbox});`).join("") + `);out geom;`;
+  const blank = { version: 1, course: { type, id, name }, tags: {}, removed: [], added: [] };
   try {
-    const [elements, saved] = await Promise.all([overpass(query), loadEdit()]);
-    const outline = elements.find((e) => e.type === type && e.id === id);
-    const rings = outline ? boundaryRings(outline) : [];
-    for (const e of elements) {
-      const golf = e.tags?.golf;
-      if (!FEATURES.includes(golf) || !e.geometry) continue;
-      osm.set(e.id, { id: e.id, tags: e.tags, points: e.geometry.map((p) => [p.lat, p.lon]) });
+    const [hosted, saved] = await Promise.all([hostedElements(type, id).catch(() => null), loadEdit()]);
+    if (hosted) {
+      useElements(hosted.elements);
+      showSource(`Map data from ${hosted.generated.slice(0, 10)}. Neighbouring courses aren't shown; Reload to see them.`);
+    } else {
+      setStatus("Loading from OpenStreetMap…");
+      useElements(await liveElements(type, id, lat, lon));
+      showSource("Map data live from OpenStreetMap.");
     }
-    markScope(rings);
-    edit = saved || { version: 1, course: { type, id, name }, tags: {}, removed: [], added: [] };
-    if (outline) drawOutline(rings, outline);
+    edit = saved || blank;
     fitCourse();
     setStatus(saved ? "Loaded your saved edits." : "");
   } catch (error) {
     setStatus(`Couldn't load the course: ${error.message}. Try again in a minute.`);
-    edit = { version: 1, course: { type, id, name }, tags: {}, removed: [], added: [] };
+    edit = blank;
   }
   render();
 }
+
+$("reload-osm").onclick = async () => {
+  if (!course) return;
+  const { type, id, center } = course;
+  $("reload-osm").disabled = true;
+  try {
+    useElements(await liveElements(type, id, center[0], center[1]));
+    showSource(`Map data live from OpenStreetMap (${new Date().toLocaleTimeString()}), with neighbouring courses in grey.`);
+    setStatus(dirty ? "Reloaded. Your unsaved changes are kept." : "Reloaded.");
+  } catch (error) {
+    setStatus(`Couldn't reload: ${error.message}. The map data you had is kept.`);
+  } finally {
+    $("reload-osm").disabled = false;
+    render();
+  }
+};
 
 function boundaryRings(outline) {
   const lines = [];

@@ -367,18 +367,38 @@ def added_feature(added):
 
 # MARK: Splitting into courses
 
+def pack(geometry):
+    """[{lat, lon}, ...] as microdegree deltas [lat0, lon0, dlat1, dlon1, ...],
+    about a quarter of the size. OSMImporter and the editor unpack it."""
+    out = []
+    lat = lon = 0
+    for p in geometry or []:
+        if not p:
+            continue
+        a, b = round(p["lat"] * 1e6), round(p["lon"] * 1e6)
+        out += [a - lat, b - lon]
+        lat, lon = a, b
+    return out
+
+
 def slim(element):
-    """Keeps only what the app reads."""
+    """Keeps only what the app reads, with geometry packed."""
     out = {"type": element["type"], "id": element["id"]}
-    for key in ("lat", "lon", "tags", "geometry"):
+    for key in ("lat", "lon", "tags"):
         if key in element:
             out[key] = element[key]
+    if element.get("geometry"):
+        out["g"] = pack(element["geometry"])
     if "members" in element:
-        out["members"] = [
-            {k: m[k] for k in ("type", "ref", "role", "geometry") if k in m}
-            for m in element["members"]
-        ]
+        out["members"] = []
+        for m in element["members"]:
+            member = {k: m[k] for k in ("type", "ref", "role") if k in m}
+            if m.get("geometry"):
+                member["g"] = pack(m["geometry"])
+            out["members"].append(member)
     return out
+
+
 
 
 class FeatureIndex:
@@ -459,6 +479,7 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
             time.sleep(5)  # be gentle with the public server
 
     index = FeatureIndex(features.values())
+    generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entries = []
     written = 0
     edited = 0
@@ -470,28 +491,39 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
         if center is None:
             continue
         name = outline.get("tags", {}).get("name") or "Golf Course"
-        kept = scope(outline, center, index)
+        raw = scope(outline, center, index)
+        kept = raw
         edit = edits.pop((kind, osm_id), None)
+        outside = []
         if edit:
             # Assigned features outside the scope join before the edit is
             # applied, so tag changes to them (fairway -> green) apply too.
-            outside = assigned_outside(apply_edits(kept, edit), features)
-            kept = apply_edits(kept + outside, edit)
+            outside = assigned_outside(apply_edits(raw, edit), features)
+            kept = apply_edits(raw + outside, edit)
             edited += 1
         holes = len({n for f in kept if f["tags"].get("golf") == "hole"
                      for n in [hole_number(f["tags"])] if 1 <= n <= 36})
         entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes])
-        if holes:
-            folder = os.path.join(out_dir, "courses", kind)
-            os.makedirs(folder, exist_ok=True)
-            body = {"elements": [slim(outline)] + [slim(f) for f in kept]}
-            with open(os.path.join(folder, f"{osm_id}.json"), "w") as fh:
-                json.dump(body, fh, ensure_ascii=False, separators=(",", ":"))
-            written += 1
+
+        # Every course gets a file: the outline, its OpenStreetMap features as
+        # fetched, and the edit. The app applies the edit itself, just as
+        # above; the editor opens the file without asking Overpass.
+        # (Neighbouring courses' features are left out to keep the site
+        # under GitHub Pages' 1 GB; the editor's Reload shows them.)
+        elements = {f["id"]: f for f in raw + outside}
+        body = {"version": 2, "generated": generated,
+                "elements": [slim(outline)] + [slim(f) for f in elements.values()]}
+        if edit:
+            body["edit"] = edit
+        folder = os.path.join(out_dir, "courses", kind)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{osm_id}.json"), "w") as fh:
+            json.dump(body, fh, ensure_ascii=False, separators=(",", ":"))
+        written += 1
 
     meta = {
         "version": 1,
-        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated": generated,
         "regions": [r["id"] for r in regions],
         "attribution": "© OpenStreetMap contributors, ODbL",
         "fields": ["type", "id", "name", "lat", "lon", "holes"],

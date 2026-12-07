@@ -10,7 +10,7 @@ Overpass servers for every user.
 | Path | What |
 |---|---|
 | `index.json` | Every course in the covered regions: `[type, id, name, lat, lon, holes]`. `holes` = distinct numbered holes the app can use; 0 = outline only. |
-| `courses/<type>/<id>.json` | One course's outline plus its holes, greens, tees and fairways, in Overpass JSON. Only for courses with holes. |
+| `courses/<type>/<id>.json` | Every course: its outline and its holes, greens, tees and fairways as fetched from OpenStreetMap (Overpass JSON with geometry packed as microdegree deltas in `g`: `[lat0, lon0, dlat1, dlon1, …]`), plus its edit in `edit`. The app and the editor both read it. |
 | `LICENSE.txt` | ODbL notice. |
 | `editor/` | The web editor (see below). |
 | `edits/<type>/<id>.json` | Your fixes, saved by the editor and applied by the build. |
@@ -44,8 +44,10 @@ Overpass area filter, such as `area["ISO3166-1"="CA"]`.
 
 Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
 
-1. Find a course by name. Its holes, greens and tees load live from
-   OpenStreetMap, with your saved edits on top. The table shows each hole's
+1. Find a course by name. It opens from this site's copy (from the last
+   build), with your saved edits on top; **Reload from OpenStreetMap** fetches
+   it live instead, with neighbouring courses' features in grey, and keeps
+   unsaved changes. The table shows each hole's
    line, green and tee as the app will match them.
 2. Fix what's missing:
    - **Number a hole line:** click an orange (unnumbered) line, set Hole and Par.
