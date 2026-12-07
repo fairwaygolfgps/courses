@@ -30,7 +30,14 @@ import sys
 import time
 from datetime import datetime, timezone
 
-OVERPASS = os.environ.get("OVERPASS_URL", "https://overpass-api.de/api/interpreter")
+# Public Overpass servers, tried in turn. Some refuse busy cloud IPs (such
+# as GitHub Actions), so a refusal moves on to the next one.
+OVERPASS = os.environ.get("OVERPASS_URLS", " ".join([
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
+])).split()
 USER_AGENT = "FairwayCourseData/1.0 (+https://github.com/fairwaygolfgps)"
 FEATURES = ("hole", "green", "tee", "fairway")
 
@@ -174,20 +181,26 @@ nwr["leisure"="golf_course"](area.a);
 out geom;
 way["golf"~"^({'|'.join(FEATURES)})$"](area.a);
 out geom;"""
-    for attempt in range(4):
+    for attempt in range(8):
+        server = OVERPASS[attempt % len(OVERPASS)]
+        host = server.split("/")[2]
         result = subprocess.run(
-            ["curl", "-sS", "--max-time", "1000", "-A", USER_AGENT,
-             "--data-urlencode", "data@-", OVERPASS],
+            ["curl", "-sS", "--max-time", "700", "-A", USER_AGENT,
+             "-w", "\n%{http_code}", "--data-urlencode", "data@-", server],
             input=query.encode(), capture_output=True)
-        body = result.stdout.lstrip()
-        if result.returncode == 0 and body[:1] == b"{":
+        body, _, status = result.stdout.rpartition(b"\n")
+        body = body.lstrip()
+        if result.returncode == 0 and status == b"200" and body[:1] == b"{":
             data = json.loads(body)
             if data.get("remark") and not data.get("elements"):
-                print(f"   Overpass remark: {data['remark']}", file=sys.stderr)
+                reason = f"remark: {data['remark'][:120]}"
             else:
                 return data["elements"]
-        wait = 60 * (attempt + 1)
-        print(f"   Overpass busy for {region['id']}, retrying in {wait}s", file=sys.stderr)
+        else:
+            snippet = (result.stderr or body[:160]).decode(errors="replace").strip().replace("\n", " ")
+            reason = f"HTTP {status.decode() or '-'} {snippet[:160]}"
+        wait = 20 if (attempt + 1) % len(OVERPASS) else 120
+        print(f"   {region['id']}: {host} failed ({reason}); next try in {wait}s", file=sys.stderr)
         time.sleep(wait)
     raise RuntimeError(f"Overpass failed for {region['id']}")
 
