@@ -2,7 +2,7 @@
 #
 # - Mondays: refetches regions whose cached OpenStreetMap data is from last
 #   week, about 1½–2 hours. "Run workflow" with refresh refetches everything.
-# - A push to edits/ or editor/ (a save in the web editor): rebuilds from the
+# - A push to edits/, editor/ or the build itself (an editor save, a fix): rebuilds from the
 #   cached data with the edits applied, a few minutes. It never queries
 #   OpenStreetMap; regions not cached yet are left out until the next full run.
 # - Regions fetched less than a week ago are reused, so a rerun after a
@@ -17,7 +17,7 @@ on:
     - cron: "0 6 * * 1"   # Mondays 06:00 UTC
   push:
     branches: [main]
-    paths: ["edits/**", "editor/**"]
+    paths: ["edits/**", "editor/**", "build.py", ".github/workflows/build.yml"]
   workflow_dispatch:
     inputs:
       refresh:
