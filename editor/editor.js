@@ -590,6 +590,7 @@ function render() {
       else if (tool === "select") { L.DomEvent.stop(event); select(f.id); }
     });
     shape.addTo(featureLayer);
+    if (f.id === selected && !f.removed && edit && tool === "select" && !picking) addHandles(f, shape);
     if (golf === "hole" && f.inScope && !f.removed) {
       const n = holeNumber(f.tags);
       L.marker(f.points[0], { opacity: 0, interactive: false })
@@ -669,6 +670,7 @@ function renderSelection() {
   $("sel-area-fields").hidden = isHole || f.removed;
   $("sel-kind").value = f.tags.golf;
   $("sel-match").textContent = isHole ? "" : matchText(f);
+  $("sel-drag").hidden = !!f.removed || !!picking;
   $("sel-delete").hidden = !!f.removed;
   $("sel-restore").hidden = !f.removed;
 }
@@ -798,10 +800,94 @@ $("sel-delete").onclick = () => {
 };
 $("sel-restore").onclick = () => {
   edit.removed = edit.removed.filter((id) => id !== selected);
-  // Restoring a line you reversed drops the reversed copy.
+  // Restoring a feature you reversed or moved drops your copy.
+  for (const a of edit.added.filter((x) => x.tags.source_way === String(selected))) repoint(String(a.id), String(selected));
   edit.added = edit.added.filter((a) => a.tags.source_way !== String(selected));
   changed();
 };
+
+// MARK: Moving points
+
+const handleIcon = L.divIcon({ className: "vertex", iconSize: [12, 12] });
+const midIcon = L.divIcon({ className: "vertex mid", iconSize: [10, 10] });
+
+/** The points a shape is drawn from, without a closed ring's repeated last point. */
+function ownPoints(f) {
+  const pts = f.points.map((p) => p.slice());
+  const closed = f.tags.golf !== "hole" && pts.length > 3 && distance(pts[0], pts[pts.length - 1]) < 0.01;
+  return closed ? pts.slice(0, -1) : pts;
+}
+
+/** Draggable points on the selected feature: drag one to move it, drag a small
+ *  midpoint to add one, double-click one to delete it. */
+function addHandles(f, shape) {
+  const pts = ownPoints(f);
+  const ring = f.tags.golf !== "hole";
+  const min = ring ? 3 : 2;
+  const live = () => shape.setLatLngs(pts);
+  pts.forEach((p, i) => {
+    const m = L.marker(p, { icon: handleIcon, draggable: true, zIndexOffset: 1000, title: "Drag to move · double-click to delete" });
+    m.on("drag", (e) => { pts[i] = [e.latlng.lat, e.latlng.lng]; live(); });
+    m.on("dragend", () => setPoints(f, pts, "Point moved."));
+    m.on("dblclick", (e) => {
+      L.DomEvent.stop(e);
+      if (pts.length <= min) return setStatus(`A ${ring ? "shape" : "line"} needs at least ${min} points. Remove it instead.`);
+      pts.splice(i, 1);
+      setPoints(f, pts, "Point deleted.");
+    });
+    m.addTo(featureLayer);
+  });
+  const segments = ring ? pts.length : pts.length - 1;
+  for (let i = 0; i < segments; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const m = L.marker([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], { icon: midIcon, draggable: true, zIndexOffset: 900, title: "Drag to add a point" });
+    let added = false;
+    m.on("drag", (e) => {
+      if (!added) { pts.splice(i + 1, 0, null); added = true; }
+      pts[i + 1] = [e.latlng.lat, e.latlng.lng];
+      live();
+    });
+    m.on("dragend", () => added && setPoints(f, pts, "Point added."));
+    m.addTo(featureLayer);
+  }
+}
+
+/** Stores new points for a feature. Edits can't change an OpenStreetMap way's
+ *  geometry, so the first change to one removes it and adds your copy in its
+ *  place (as Reverse does), and holes that picked it pick the copy. */
+function setPoints(f, pts, message) {
+  const geometry = pts.map(([lat, lon]) => ({ lat: +lat.toFixed(7), lon: +lon.toFixed(7) }));
+  if (f.tags.golf !== "hole") geometry.push({ ...geometry[0] });
+  if (f.id < 0) {
+    edit.added.find((x) => x.id === f.id).geometry = geometry;
+  } else {
+    if (!edit.removed.includes(f.id)) edit.removed.push(f.id);
+    const id = nextId();
+    edit.added.push({ id, tags: { ...f.tags, source_way: String(f.id) }, geometry });
+    repoint(String(f.id), String(id));
+    selected = id;
+  }
+  changed();
+  setStatus(message + " Double-click a point to delete it; Restore on the original undoes all moves.");
+}
+
+/** Points hole lines' picked green, tee or fairway ids at another id. */
+function repoint(from, to) {
+  for (const f of features()) {
+    if (f.tags.golf !== "hole") continue;
+    const tags = {};
+    for (const key of Object.values(ASSIGN)) {
+      const ids = (f.tags[key] || "").split(";");
+      if (ids.includes(from)) tags[key] = ids.map((x) => (x === from ? to : x)).join(";");
+    }
+    if (!Object.keys(tags).length) continue;
+    if (f.id < 0) Object.assign(edit.added.find((x) => x.id === f.id).tags, tags);
+    else {
+      const change = edit.tags[String(f.id)] || {};
+      edit.tags[String(f.id)] = Object.assign(change, tags);
+    }
+  }
+}
 
 function nextId() {
   return Math.min(0, ...edit.added.map((a) => a.id)) - 1;

@@ -98,3 +98,6 @@ dialog label { display: block; margin: 8px 0 0; }
 .set { color: #0a66d0; font-weight: 700; }
 .source button.link { padding: 0 0 0 4px; font-size: 12px; }
 #holes tr.route td { color: #6e6e73; font-size: 12px; }
+
+.vertex { background: #fff; border: 2px solid #ff2d55; border-radius: 50%; box-sizing: border-box; cursor: move; }
+.vertex.mid { background: rgba(255,255,255,.5); border-width: 1px; }

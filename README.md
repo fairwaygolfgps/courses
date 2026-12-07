@@ -69,6 +69,10 @@ Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
      line its own route, such as Hole `6 Left` and `6 Right` (or `6A`, `6B`).
      Each tee box plays to the green of the line starting nearest it, and the
      watch picks the route from where you stand on the tee.
+   - **Move points:** select a line or shape, then drag its points; drag a
+     small midpoint to add one, double-click a point to delete it. Moving an
+     OpenStreetMap feature swaps in your copy (the original shows red, and
+     Restore on it undoes the moves); holes that picked it keep it.
    - **Reverse** a hole line that runs green to tee (its number should sit at the tee).
    - **Remove** anything wrong; removed OpenStreetMap features can be restored.
 3. **Save** commits `edits/<type>/<id>.json` here, and the build publishes it
