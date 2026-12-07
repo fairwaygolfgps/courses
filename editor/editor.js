@@ -167,17 +167,31 @@ function showResults() {
 
 // MARK: Loading a course
 
+/** Tries each Overpass server in turn (two rounds), showing progress. A busy
+ *  server often answers in 30–60 s, so each gets up to 75 s. */
 async function overpass(query) {
   let lastError;
-  for (const server of OVERPASS) {
-    try {
-      const response = await fetch(server, { method: "POST", body: new URLSearchParams({ data: query }) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      if (data.remark && !data.elements?.length) throw new Error(data.remark);
-      return data.elements;
-    } catch (error) {
-      lastError = error;
+  for (let round = 0; round < 2; round++) {
+    for (const server of OVERPASS) {
+      const host = server.split("/")[2];
+      const started = Date.now();
+      const ticker = setInterval(() => {
+        setStatus(`Loading from OpenStreetMap (${host}, ${Math.round((Date.now() - started) / 1000)} s)…`);
+      }, 1000);
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 75000);
+      try {
+        const response = await fetch(server, { method: "POST", body: new URLSearchParams({ data: query }), signal: abort.signal });
+        if (!response.ok) throw new Error(`${host} answered ${response.status}`);
+        const data = await response.json().catch(() => { throw new Error(`${host} is busy`); });
+        if (data.remark && !data.elements?.length) throw new Error(`${host}: ${data.remark}`);
+        return data.elements;
+      } catch (error) {
+        lastError = error.name === "AbortError" ? new Error(`${host} timed out`) : error;
+      } finally {
+        clearInterval(ticker);
+        clearTimeout(timer);
+      }
     }
   }
   throw lastError;
