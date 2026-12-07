@@ -1,0 +1,42 @@
+{
+ "version": 1,
+ "course": {
+  "type": "way",
+  "id": 62197332,
+  "name": "Lake Success Golf Club"
+ },
+ "tags": {
+  "1001927951": {
+   "fairwaygps:green": "927888835",
+   "fairwaygps:tee": "927888865"
+  }
+ },
+ "removed": [
+  1001927951
+ ],
+ "added": [
+  {
+   "id": -1,
+   "tags": {
+    "golf": "hole",
+    "ref": "8",
+    "par": "3"
+   },
+   "geometry": [
+    {
+     "lat": 40.7635356,
+     "lon": -73.7125701
+    },
+    {
+     "lat": 40.7632553,
+     "lon": -73.7120497
+    },
+    {
+     "lat": 40.7632471,
+     "lon": -73.7120336
+    }
+   ]
+  }
+ ],
+ "updated": "2026-12-07T23:01:42.621Z"
+}
