@@ -1,17 +1,28 @@
-# Rebuilds Fairway's hosted course data from OpenStreetMap every week and
-# publishes it with GitHub Pages. Nothing is committed: each run deploys a
-# fresh site, so the repo history stays small.
+# Builds Fairway's hosted course data and publishes it with GitHub Pages.
 #
-# Setup in the public repo: Settings → Pages → Source: GitHub Actions.
+# - Mondays (and "Run workflow" with refresh): fresh OpenStreetMap data for
+#   every region, about 1½–2 hours. The raw results are cached.
+# - A push to edits/ or editor/ (a save in the web editor): rebuilds from the
+#   cached data with the edits applied, a few minutes.
+#
+# Nothing is committed by the build, so the repo history stays small.
+# Setup: Settings → Pages → Source: GitHub Actions.
 name: Build course data
 
 on:
   schedule:
     - cron: "0 6 * * 1"   # Mondays 06:00 UTC
+  push:
+    branches: [main]
+    paths: ["edits/**", "editor/**"]
   workflow_dispatch:
     inputs:
+      refresh:
+        description: "Fetch fresh OpenStreetMap data (slow) instead of reusing the cache"
+        type: boolean
+        default: false
       regions:
-        description: "Region ids to build (blank = all in regions.json)"
+        description: "Region ids to build (blank = all). Only for testing: publishes just these."
         required: false
 
 permissions:
@@ -19,6 +30,7 @@ permissions:
   pages: write
   id-token: write
 
+# One build at a time; a newer pending run replaces an older pending one.
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -32,8 +44,39 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build from OpenStreetMap
-        run: python3 -u build.py --out site ${{ github.event.inputs.regions }}
+
+      - name: Restore cached OpenStreetMap data
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: raw
+          key: osm-raw-${{ github.run_id }}
+          restore-keys: osm-raw-
+
+      - name: Build
+        id: build
+        env:
+          REGIONS: ${{ github.event.inputs.regions }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] \
+             || [ "${{ github.event.inputs.refresh }}" = "true" ] \
+             || [ -z "${{ steps.cache.outputs.cache-matched-key }}" ]; then
+            echo "Fresh build from OpenStreetMap"
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+            python3 -u build.py --out site $REGIONS
+          else
+            echo "Rebuilding from cached data (${{ steps.cache.outputs.cache-matched-key }})"
+            python3 -u build.py --out site --offline $REGIONS
+          fi
+
+      # Only a complete fresh build replaces the cache.
+      - name: Save OpenStreetMap data
+        if: steps.build.outputs.fresh == 'true' && github.event.inputs.regions == ''
+        uses: actions/cache/save@v4
+        with:
+          path: raw
+          key: osm-raw-${{ github.run_id }}
+
       - name: Sanity check
         run: |
           python3 - <<'PY'

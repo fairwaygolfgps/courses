@@ -12,19 +12,31 @@ Output (default ./site):
                               (holes = distinct numbered holes the app can use)
   courses/<type>/<id>.json    one course's elements, only for courses with holes
   LICENSE.txt                 ODbL notice
+  editor/, edits/             the web editor and the edits it saved (copied as is)
+
+Edits (edits/<type>/<id>.json, written by the editor) are applied on top of
+OpenStreetMap: tag changes such as hole numbers, removed features and added
+holes, greens and tees.
+
+Raw Overpass results are kept per region in --raw (default ./raw), so a build
+after an edit can run with --offline in a few minutes instead of querying
+every region again.
 
 Usage:
-  python3 build.py                     all regions
-  python3 build.py HK DO-11            only these region ids (for testing)
+  python3 build.py                     all regions, fresh from Overpass
+  python3 build.py HK DO               only these region ids (for testing)
+  python3 build.py --offline           reuse ./raw, just re-apply edits
   python3 build.py --out /tmp/site HK
 
 Data © OpenStreetMap contributors, available under the Open Database License.
 """
 
 import argparse
+import gzip
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -205,6 +217,71 @@ out geom;"""
     raise RuntimeError(f"Overpass failed for {region['id']}")
 
 
+def load_region(region, raw_dir, offline):
+    path = os.path.join(raw_dir, f"{region['id']}.json.gz") if raw_dir else None
+    if offline:
+        if not path or not os.path.exists(path):
+            raise RuntimeError(f"No raw data for {region['id']} in {raw_dir}; run without --offline")
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh), False
+    elements = overpass(region)
+    if path:
+        os.makedirs(raw_dir, exist_ok=True)
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(elements, fh, separators=(",", ":"))
+    return elements, True
+
+
+# MARK: Edits
+
+def load_edits(edits_dir):
+    """(type, id) -> edit document, from edits/<type>/<id>.json."""
+    edits = {}
+    if not edits_dir or not os.path.isdir(edits_dir):
+        return edits
+    for kind in os.listdir(edits_dir):
+        folder = os.path.join(edits_dir, kind)
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(folder, name)) as fh:
+                    doc = json.load(fh)
+                edits[(kind, int(name[:-5]))] = doc
+            except (ValueError, OSError) as error:
+                print(f"   Skipping bad edit file {kind}/{name}: {error}", file=sys.stderr)
+    return edits
+
+
+def apply_edits(kept, edit):
+    """Features after an edit: tag changes, removals, then additions."""
+    removed = set(edit.get("removed", []))
+    tag_changes = edit.get("tags", {})
+    result = []
+    for f in kept:
+        if f["id"] in removed:
+            continue
+        change = tag_changes.get(str(f["id"]))
+        if change:
+            tags = dict(f["tags"])
+            for key, value in change.items():
+                if value in (None, ""):
+                    tags.pop(key, None)
+                else:
+                    tags[key] = str(value)
+            f = {**f, "tags": tags}
+        result.append(f)
+    for added in edit.get("added", []):
+        geometry = added.get("geometry") or []
+        tags = added.get("tags") or {}
+        if len(geometry) >= 2 and tags.get("golf") in FEATURES:
+            result.append({"type": "way", "id": int(added["id"]), "tags": tags,
+                           "geometry": [{"lat": p["lat"], "lon": p["lon"]} for p in geometry]})
+    return result
+
+
 # MARK: Splitting into courses
 
 def slim(element):
@@ -265,12 +342,13 @@ def scope(outline, center, index):
     return [f for f in candidates if any(distance(center, p) <= FALLBACK_RADIUS_M for p in f["_pts"])]
 
 
-def build(regions, out_dir):
+def build(regions, out_dir, raw_dir, offline, edits_dir, editor_dir):
+    edits = load_edits(edits_dir)
     courses = {}   # (type, id) -> outline
     features = {}  # id -> feature way
     for n, region in enumerate(regions, 1):
         t0 = time.time()
-        elements = overpass(region)
+        elements, fetched = load_region(region, raw_dir, offline)
         added = 0
         for e in elements:
             tags = e.get("tags", {})
@@ -282,12 +360,15 @@ def build(regions, out_dir):
             elif e["type"] == "way" and tags.get("golf") in FEATURES:
                 features[e["id"]] = e
         print(f"[{n}/{len(regions)}] {region['id']}: +{added} courses ({time.time() - t0:.0f}s)")
-        if n < len(regions):
+        if fetched and n < len(regions):
             time.sleep(5)  # be gentle with the public server
 
     index = FeatureIndex(features.values())
     entries = []
     written = 0
+    edited = 0
+    if os.path.isdir(os.path.join(out_dir, "courses")):
+        shutil.rmtree(os.path.join(out_dir, "courses"))
     os.makedirs(os.path.join(out_dir, "courses"), exist_ok=True)
     for (kind, osm_id), outline in sorted(courses.items()):
         center = course_center(outline)
@@ -295,6 +376,10 @@ def build(regions, out_dir):
             continue
         name = outline.get("tags", {}).get("name") or "Golf Course"
         kept = scope(outline, center, index)
+        edit = edits.pop((kind, osm_id), None)
+        if edit:
+            kept = apply_edits(kept, edit)
+            edited += 1
         holes = len({n for f in kept if f["tags"].get("golf") == "hole"
                      for n in [hole_number(f["tags"])] if 1 <= n <= 36})
         entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes])
@@ -321,8 +406,19 @@ def build(regions, out_dir):
                  "Available under the Open Database License (ODbL) 1.0: "
                  "https://opendatacommons.org/licenses/odbl/1-0/\n"
                  "Source and corrections: https://www.openstreetmap.org\n")
+    # The editor and the edits it saved are part of the site.
+    for folder, name in ((editor_dir, "editor"), (edits_dir, "edits")):
+        target = os.path.join(out_dir, name)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        if folder and os.path.isdir(folder):
+            shutil.copytree(folder, target)
+
+    for kind, osm_id in edits:
+        print(f"   Edit for {kind}/{osm_id} matches no course in these regions", file=sys.stderr)
     with_holes = sum(1 for e in entries if e[5] >= 9)
-    print(f"Done: {len(entries)} courses in index, {written} course files, {with_holes} with 9+ holes.")
+    print(f"Done: {len(entries)} courses in index, {written} course files, "
+          f"{with_holes} with 9+ holes, {edited} edited.")
 
 
 def main():
@@ -330,6 +426,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("regions", nargs="*", help="region ids from regions.json (default: all)")
     parser.add_argument("--out", default=os.path.join(here, "site"))
+    parser.add_argument("--raw", default=os.path.join(here, "raw"),
+                        help="where raw Overpass results are kept per region")
+    parser.add_argument("--offline", action="store_true",
+                        help="build from --raw only, no Overpass queries")
     args = parser.parse_args()
     with open(os.path.join(here, "regions.json")) as fh:
         regions = json.load(fh)
@@ -339,7 +439,8 @@ def main():
         missing = wanted - {r["id"] for r in regions}
         if missing:
             sys.exit(f"Unknown regions: {', '.join(sorted(missing))}")
-    build(regions, args.out)
+    build(regions, args.out, args.raw, args.offline,
+          os.path.join(here, "edits"), os.path.join(here, "editor"))
 
 
 if __name__ == "__main__":
