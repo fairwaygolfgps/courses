@@ -73,9 +73,8 @@ GRID = 0.05                  # spatial index cell, degrees
 
 # Where a course is, for the editor's course list: GeoNames postal codes
 # (CC BY 4.0) for the countries that have them. Others show the country.
-POSTAL_COUNTRIES = ("US", "PR", "VI", "DO", "HT", "AI", "BM", "GP", "MQ", "TC", "MX", "HK")
+POSTAL_COUNTRIES = ("US", "PR", "VI", "DO", "HT", "AI", "BM", "GP", "MQ", "TC", "MX")
 ZIP_AREAS = {"US", "PR", "VI"}     # covered by the Census zip areas
-NO_ZIP = {"HK"}                     # one placeholder code for the whole territory
 PLACE_MAX_M = 30000
 # US zip areas (Census ZCTAs, public domain): a course gets the zip whose area
 # holds it, which the nearest postal code's centre often isn't.
@@ -591,6 +590,8 @@ class Places:
                     for row in csv.reader(io.TextIOWrapper(fh, "utf-8"), delimiter="\t"):
                         if len(row) < 11 or not row[9] or not row[10]:
                             continue
+                        if country == "US" and row[4] in ("AA", "AE", "AP"):
+                            continue   # military mail codes, placed abroad
                         lat, lon = float(row[9]), float(row[10])
                         state = row[4] if country == "US" else country   # "NY"; "PR"
                         # Mexico's place names are neighbourhoods: use the city,
@@ -598,22 +599,25 @@ class Places:
                         town = (row[7] or row[5] or row[2]) if country == "MX" else row[2]
                         if country in ZIP_AREAS:
                             self.town.setdefault(row[1], (town, state))
-                        zip_code = "" if country in NO_ZIP else row[1]
+                        zip_code = row[1]
                         key = (math.floor(lat * 2), math.floor(lon * 2))
-                        self.cells.setdefault(key, []).append((lat, lon, town, state, zip_code))
+                        self.cells.setdefault(key, []).append((lat, lon, town, state, zip_code, country))
             except (zipfile.BadZipFile, KeyError, OSError) as error:
                 print(f"   GeoNames {country}: {error}", file=sys.stderr)
 
-    def near(self, lat, lon):
-        code = self.areas.code(lat, lon)
+    def near(self, lat, lon, country):
+        """The place for a point in country ("US", "MX"...)."""
+        code = self.areas.code(lat, lon) if country in ZIP_AREAS else None
         if code and code in self.town:
             town, state = self.town[code]
-            return (lat, lon, town, state, code)
+            return (lat, lon, town, state, code, country)
         best, best_d = None, PLACE_MAX_M
         cy, cx = math.floor(lat * 2), math.floor(lon * 2)
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 for p in self.cells.get((cy + dy, cx + dx), ()):
+                    if p[5] != country:
+                        continue
                     d = distance((lat, lon), (p[0], p[1]))
                     if d < best_d:
                         best, best_d = p, d
@@ -623,10 +627,11 @@ class Places:
 def course_place(tags, center, places, region):
     """[city, state, zip]: the course's own OSM address where it has one,
     else the nearest postal code's place, else just the country."""
-    near = places.near(*center) if places else None
+    country = "US" if region.startswith("US-") else region.split("-")[0]
+    near = places.near(center[0], center[1], country) if places else None
     city = tags.get("addr:city") or (near[2] if near else "")
     # A US course's state is its region's; elsewhere the postal data's, or the country.
-    fallback = region[3:] if region.startswith("US-") else (near[3] if near else region.split("-")[0])
+    fallback = region[3:] if region.startswith("US-") else (near[3] if near else country)
     state = tags.get("addr:state") or fallback
     zip_code = (tags.get("addr:postcode") or (near[4] if near else "")).split(";")[0].strip()
     return [city, state, zip_code]
