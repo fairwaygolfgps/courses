@@ -51,6 +51,10 @@ Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
    satellite imagery: sources are photographed in different years, so when a
    course has changed, try another one. The table shows each hole's
    line, green and tee as the app will match them.
+   A club with several courses (Eisenhower Park's Red, White and Blue) is
+   split the way the app splits it, by the course name in each hole line's
+   ref or description ("01 Blue", "Red Course"); pick one under **Course**.
+   Lines you number or draw join the course shown.
 2. Fix what's missing:
    - **Number a hole line:** click an orange (unnumbered) line, set Hole and Par.
    - **Hole line** tool: click the tee, any dogleg points, then the middle of the green.

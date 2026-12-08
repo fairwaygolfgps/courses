@@ -37,6 +37,7 @@ let tool = "select";
 let drawing = [];          // [[lat, lon]] while drawing
 let picking = null;        // {kind, hole} while picking a hole's green, tee or fairways
 let drawFor = null;        // hole line a green or tee being drawn is assigned to
+let routing = null;        // the course shown, at a complex of several (Blue / Red / White)
 
 // MARK: Map
 
@@ -182,6 +183,58 @@ function holeNumber(tags) {
   return 0;
 }
 
+/** "Blue" from refs like "01 Blue" or "04 Blue A", or a description of "Red
+ *  Course": the course a hole belongs to at a complex of several
+ *  (OSMImporter.holeQualifier). */
+const QUALIFIER_IGNORED = new Set(["hole", "course", "golf", "par", "tee", "green", "front", "back", "middle", "mid", "left", "right"]);
+function holeQualifier(tags) {
+  for (const key of ["ref", "description"]) {
+    for (const token of (tags[key] || "").split(/[^\p{L}\p{N}]+/u)) {
+      if (!token || /^\d+$/.test(token) || token.length === 1) continue;
+      if (/^[AB]\d+$/i.test(token) || /^\d+[AB]$/i.test(token)) continue;
+      if (QUALIFIER_IGNORED.has(token.toLowerCase())) continue;
+      return token[0].toUpperCase() + token.slice(1).toLowerCase();
+    }
+  }
+  return null;
+}
+
+function midpoint(points) { return points[Math.floor(points.length / 2)]; }
+
+/** The courses of a complex, as the app splits them (OSMImporter.splitVariants):
+ *  each name with 6 or more hole lines, at least two of them. A line with no
+ *  name joins the nearest course. Null for a single course. */
+function routings(lines) {
+  const grouped = new Map(), loose = [];
+  for (const f of lines) {
+    const q = holeQualifier(f.tags);
+    if (q) grouped.set(q, [...(grouped.get(q) || []), f]); else loose.push(f);
+  }
+  const names = [...grouped.keys()].filter((k) => grouped.get(k).length >= 6).sort();
+  if (names.length < 2) return null;
+  const of = new Map();
+  for (const name of names) for (const f of grouped.get(name)) of.set(f.id, name);
+  const near = (p, name) => Math.min(...grouped.get(name).map((f) => distance(p, midpoint(f.points))));
+  for (const f of loose) {
+    const p = midpoint(f.points);
+    of.set(f.id, names.reduce((a, b) => (near(p, b) < near(p, a) ? b : a)));
+  }
+  return { names, of };
+}
+
+/** The routings of the open course's live hole lines. */
+function courseRoutings() {
+  return routings(features().filter((f) => f.inScope && !f.removed && f.tags.golf === "hole"));
+}
+
+/** A ref that keeps the line on its course: "4 Blue A" for 4A on the Blue,
+ *  unless its description already names the course. */
+function refInRouting(value, tags) {
+  if (!routing || !value || holeQualifier({ description: tags.description }) === routing) return value;
+  const m = value.match(/^(\d+)\s*(.*)$/);
+  return m ? `${m[1]} ${routing}${m[2] ? " " + m[2] : ""}` : value;
+}
+
 // MARK: Course list
 
 async function loadIndex() {
@@ -306,7 +359,7 @@ async function openCourse(entry) {
   if (dirty && !confirm("Discard unsaved changes?")) return;
   const [type, id, name, lat, lon] = entry;
   course = { type, id, name, center: [lat, lon] };
-  edit = null; editSha = null; dirty = false; selected = null; osm = new Map();
+  edit = null; editSha = null; dirty = false; selected = null; osm = new Map(); routing = null;
   if (outlineLayer) { outlineLayer.remove(); outlineLayer = null; }
   $("picker").hidden = true;
   $("course").hidden = false;
@@ -501,8 +554,11 @@ function holeStatus() {
   // Like the app: per number, the first line of the lowest rank (6 before
   // 6A before 6B) is the main route; the rest are second routes.
   const byNumber = new Map(), others = new Map();
+  const split = courseRoutings();
+  const shown = split && split.names.includes(routing) ? routing : split?.names[0];
   for (const f of ctx.live) {
     if (f.tags.golf !== "hole") continue;
+    if (split && split.of.get(f.id) !== shown) continue;
     const n = holeNumber(f.tags);
     if (n < 1 || n > 36) continue;
     const current = byNumber.get(n);
@@ -564,6 +620,11 @@ function render() {
   const list = features().sort((a, b) => (layer[a.tags.golf] ?? 0) - (layer[b.tags.golf] ?? 0));
   // The selected hole's green, tee and fairways get a white outline.
   const sel = list.find((f) => f.id === selected && f.tags.golf === "hole" && !f.removed);
+  const split = courseRoutings();
+  if (split && !split.names.includes(routing)) routing = split.names[0];
+  if (!split) routing = null;
+  renderRoutingPicker(split);
+  const elsewhere = (f) => split && f.tags.golf === "hole" && split.of.has(f.id) && split.of.get(f.id) !== routing;
   const parts = new Set();
   if (sel && edit) {
     const p = partsFor(sel);
@@ -579,6 +640,7 @@ function render() {
     if (!f.inScope) Object.assign(style, { color: "#8e8e93", fillColor: "#8e8e93", opacity: 0.6 });
     if (golf === "hole" && f.inScope && !holeNumber(f.tags)) Object.assign(style, { color: "#ff9f0a", dashArray: "6 5" });
     if (f.source === "yours") Object.assign(style, { weight: base.weight + 1.5 });
+    if (elsewhere(f)) Object.assign(style, { color: "#c7c7cc", opacity: 0.45, weight: 2, dashArray: "2 6" });
     if (f.removed) Object.assign(style, { color: "#ff453a", fillColor: "#ff453a", dashArray: "4 6", fillOpacity: 0.05 });
     // While picking: candidates blue, the hole's current ones white.
     if (picking && golf === picking.kind && !f.removed) Object.assign(style, { color: "#0a84ff", weight: base.weight + 1.5, opacity: 1 });
@@ -591,7 +653,7 @@ function render() {
     });
     shape.addTo(featureLayer);
     if (f.id === selected && !f.removed && edit && tool === "select" && !picking) addHandles(f, shape);
-    if (golf === "hole" && f.inScope && !f.removed) {
+    if (golf === "hole" && f.inScope && !f.removed && !elsewhere(f)) {
       const n = holeNumber(f.tags);
       L.marker(f.points[0], { opacity: 0, interactive: false })
         .bindTooltip(n ? holeLabel(f.tags) : "?", { permanent: true, direction: "center", className: `hole-label${n ? "" : " unnumbered"}` })
@@ -601,6 +663,15 @@ function render() {
   renderTable();
   renderSelection();
   renderSummary();
+}
+
+function renderRoutingPicker(split) {
+  $("routing-row").hidden = !split;
+  if (!split) return;
+  const select = $("routing");
+  const html = split.names.map((n) => `<option>${n}</option>`).join("");
+  if (select.innerHTML !== html) select.innerHTML = html;
+  select.value = routing;
 }
 
 function renderTable() {
@@ -701,6 +772,8 @@ function matchText(f) {
 function select(id) {
   if (picking && id !== picking.hole) picking = null;
   selected = id;
+  const split = id != null && courseRoutings();
+  if (split && split.of.has(id)) routing = split.of.get(id);
   render();
 }
 
@@ -740,7 +813,15 @@ $("sel-ref").addEventListener("change", (e) => {
     const word = (m[2] || "").toLowerCase();
     value = m[1] + ({ l: " Left", left: " Left", r: " Right", right: " Right", a: "A", b: "B" }[word] || "");
   }
-  setTags(selected, { ref: value });
+  const line = features().find((f) => f.id === selected);
+  setTags(selected, { ref: refInRouting(value, line.tags) });
+});
+$("routing").addEventListener("change", (e) => {
+  routing = e.target.value;
+  const f = features().find((x) => x.id === selected);
+  if (f && f.tags.golf === "hole" && courseRoutings()?.of.get(f.id) !== routing) selected = null;
+  picking = null;
+  render();
 });
 $("sel-par").addEventListener("change", (e) => setTags(selected, { par: e.target.value }));
 $("sel-kind").addEventListener("change", (e) => setTags(selected, { golf: e.target.value }));
@@ -951,7 +1032,7 @@ function finishDrawing() {
   if (tool === "hole") {
     if (pts.length < 2) return setStatus("A hole line needs at least the tee and the green.");
     geometry = pts;
-    tags = { golf: "hole", ref: String(lowestMissingHole()) };
+    tags = { golf: "hole", ref: refInRouting(String(lowestMissingHole()), {}) };
   } else if (pts.length === 1) {
     geometry = circle(pts[0], tool === "green" ? 13 : 6);
   } else if (pts.length >= 3) {

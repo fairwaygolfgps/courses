@@ -101,3 +101,5 @@ dialog label { display: block; margin: 8px 0 0; }
 
 .vertex { background: #fff; border: 2px solid #ff2d55; border-radius: 50%; box-sizing: border-box; cursor: move; }
 .vertex.mid { background: rgba(255,255,255,.5); border-width: 1px; }
+
+.routing { display: flex; gap: 8px; align-items: center; margin: 4px 0; font-weight: 600; }
