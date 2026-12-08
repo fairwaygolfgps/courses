@@ -11,7 +11,9 @@ Output (default ./site):
   index.json                  every course: type, id, name, lat, lon, holes,
                               city, state, zip (holes = distinct numbered holes
                               the app can use; the place from the course's
-                              OSM address, else the nearest GeoNames postal code)
+                              OSM address, else the nearest GeoNames postal code),
+                              rev (changes whenever the course's file does, so
+                              the app can update courses it already saved)
   courses/<type>/<id>.json    one course's elements, only for courses with holes
   LICENSE.txt                 ODbL notice
   editor/, edits/             the web editor and the edits it saved (copied as is)
@@ -40,6 +42,7 @@ import argparse
 import array
 import csv
 import gzip
+import hashlib
 import io
 import zipfile
 import json
@@ -691,7 +694,6 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
         holes = len({n for f in kept if f["tags"].get("golf") == "hole"
                      for n in [hole_number(f["tags"])] if 1 <= n <= 36})
         place = course_place(outline.get("tags", {}), center, places, course_region[(kind, osm_id)])
-        entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes] + place)
 
         # Every course gets a file: the outline, its OpenStreetMap features as
         # fetched, and the edit. The app applies the edit itself, just as
@@ -699,22 +701,27 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
         # (Neighbouring courses' features are left out to keep the site
         # under GitHub Pages' 1 GB; the editor's Reload shows them.)
         elements = {f["id"]: f for f in raw + outside}
-        body = {"version": 2, "generated": generated,
-                "elements": [slim(outline)] + [slim(f) for f in elements.values()]}
+        content = {"elements": [slim(outline)] + [slim(f) for f in elements.values()]}
         if edit:
-            body["edit"] = edit
+            content["edit"] = edit
+        # The course's own content only (not the build time), so it changes
+        # only when OpenStreetMap or an edit changes the course.
+        rev = hashlib.sha1(json.dumps(content, sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":")).encode()).hexdigest()[:12]
+        body = {"version": 2, "generated": generated, "rev": rev, **content}
         folder = os.path.join(out_dir, "courses", kind)
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, f"{osm_id}.json"), "w") as fh:
             json.dump(body, fh, ensure_ascii=False, separators=(",", ":"))
         written += 1
+        entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes] + place + [rev])
 
     meta = {
         "version": 1,
         "generated": generated,
         "regions": [r["id"] for r in regions],
         "attribution": "© OpenStreetMap contributors, ODbL; places © GeoNames, CC BY 4.0",
-        "fields": ["type", "id", "name", "lat", "lon", "holes", "city", "state", "zip"],
+        "fields": ["type", "id", "name", "lat", "lon", "holes", "city", "state", "zip", "rev"],
         "courses": entries,
     }
     with open(os.path.join(out_dir, "index.json"), "w") as fh:
