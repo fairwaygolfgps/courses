@@ -252,17 +252,29 @@ function fold(text) {
   return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
+/** "East Meadow, NY 11554" from an index row's city, state and zip (fields 6–8). */
+function placeOf(c) {
+  const [city, state, zip] = [c[6] || "", c[7] || "", c[8] || ""];
+  const tail = [state, zip].filter(Boolean).join(" ");
+  return [city, tail].filter(Boolean).join(", ");
+}
+
 function showResults() {
   const tokens = fold($("search").value).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const list = $("results");
   list.innerHTML = "";
   if (!tokens.length) return;
-  const matches = index.filter((c) => { const n = fold(c[2]); return tokens.every((t) => n.includes(t)); }).slice(0, 60);
+  // Matches the name, town, state or zip: "eisenhower ny", "11020".
+  const matches = index.filter((c) => {
+    const n = fold(`${c[2]} ${c[6] || ""} ${c[7] || ""} ${c[8] || ""}`);
+    return tokens.every((t) => n.includes(t));
+  }).slice(0, 60);
   for (const c of matches) {
     const li = document.createElement("li");
     li.innerHTML = `<span></span><small></small>`;
     li.firstChild.textContent = c[2];
-    li.lastChild.textContent = c[5] ? `${c[5]} numbered holes` : "No holes mapped";
+    const holes = c[5] ? `${c[5]} numbered holes` : "No holes mapped";
+    li.lastChild.textContent = [placeOf(c), holes].filter(Boolean).join(" · ");
     li.onclick = () => openCourse(c);
     list.appendChild(li);
   }
@@ -365,6 +377,7 @@ async function openCourse(entry) {
   $("course").hidden = false;
   $("save-bar").hidden = false;
   $("course-name").textContent = name;
+  $("course-place").textContent = placeOf(entry);
   showSource("");
   setStatus("Loading…");
   map.setView(course.center, 16);

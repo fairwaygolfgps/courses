@@ -16,14 +16,14 @@
   </header>
 
   <section id="picker">
-    <input id="search" type="search" placeholder="Find a course by name…" autocomplete="off">
+    <input id="search" type="search" placeholder="Find a course by name, town or zip…" autocomplete="off">
     <ul id="results"></ul>
     <p class="hint" id="index-status">Loading course list…</p>
   </section>
 
   <section id="course" hidden>
     <div class="course-title">
-      <h2 id="course-name"></h2>
+      <div><h2 id="course-name"></h2><p class="hint" id="course-place"></p></div>
       <button id="close-course" class="link">Change</button>
     </div>
     <label id="routing-row" class="routing" hidden title="This club has several courses: the table and numbers show one at a time">Course

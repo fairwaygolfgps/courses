@@ -9,7 +9,7 @@ Overpass servers for every user.
 
 | Path | What |
 |---|---|
-| `index.json` | Every course in the covered regions: `[type, id, name, lat, lon, holes]`. `holes` = distinct numbered holes the app can use; 0 = outline only. |
+| `index.json` | Every course in the covered regions: `[type, id, name, lat, lon, holes, city, state, zip]`. `holes` = distinct numbered holes the app can use; 0 = outline only. The place is the course's OpenStreetMap address where it has one, else the US Census zip area holding it (town from GeoNames), else the nearest GeoNames postal code; islands GeoNames doesn't cover get just the country. |
 | `courses/<type>/<id>.json` | Every course: its outline and its holes, greens, tees and fairways as fetched from OpenStreetMap (Overpass JSON with geometry packed as deltas in 1e-7 degrees (full OSM precision) in `g`: `[lat0, lon0, dlat1, dlon1, …]`), plus its edit in `edit`. The app and the editor both read it. |
 | `LICENSE.txt` | ODbL notice. |
 | `editor/` | The web editor (see below). |
@@ -44,7 +44,7 @@ Overpass area filter, such as `area["ISO3166-1"="CA"]`.
 
 Open the editor at <https://fairwaygolfgps.github.io/courses/editor/>.
 
-1. Find a course by name. It opens from this site's copy (from the last
+1. Find a course by name, town, state or zip (each result shows its town, state and zip). It opens from this site's copy (from the last
    build), with your saved edits on top; **Reload from OpenStreetMap** fetches
    it live instead, with neighbouring courses' features in grey, and keeps
    unsaved changes. The layers button (top right of the map) switches the
@@ -97,3 +97,6 @@ another look.
 Data © OpenStreetMap contributors, available under the
 [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). The
 hosted files stay under the ODbL.
+Town and zip names in `index.json` come from [GeoNames](https://www.geonames.org)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) and US Census zip
+areas (public domain).

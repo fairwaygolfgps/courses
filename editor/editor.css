@@ -103,3 +103,4 @@ dialog label { display: block; margin: 8px 0 0; }
 .vertex.mid { background: rgba(255,255,255,.5); border-width: 1px; }
 
 .routing { display: flex; gap: 8px; align-items: center; margin: 4px 0; font-weight: 600; }
+#course-place { margin: 2px 0 0; }

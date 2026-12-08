@@ -8,8 +8,10 @@ kept for it (same scoping rules as OSMImporter.importCourse), in the same
 Overpass JSON shape, so the app builds the course with its existing code.
 
 Output (default ./site):
-  index.json                  every course: type, id, name, lat, lon, holes
-                              (holes = distinct numbered holes the app can use)
+  index.json                  every course: type, id, name, lat, lon, holes,
+                              city, state, zip (holes = distinct numbered holes
+                              the app can use; the place from the course's
+                              OSM address, else the nearest GeoNames postal code)
   courses/<type>/<id>.json    one course's elements, only for courses with holes
   LICENSE.txt                 ODbL notice
   editor/, edits/             the web editor and the edits it saved (copied as is)
@@ -35,11 +37,16 @@ Data © OpenStreetMap contributors, available under the Open Database License.
 """
 
 import argparse
+import array
+import csv
 import gzip
+import io
+import zipfile
 import json
 import math
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -62,6 +69,17 @@ STITCH_JOIN_M = 15
 STITCH_CLOSE_M = 25
 
 GRID = 0.05                  # spatial index cell, degrees
+
+
+# Where a course is, for the editor's course list: GeoNames postal codes
+# (CC BY 4.0) for the countries that have them. Others show the country.
+POSTAL_COUNTRIES = ("US", "PR", "VI", "DO", "HT", "AI", "BM", "GP", "MQ", "TC", "MX", "HK")
+ZIP_AREAS = {"US", "PR", "VI"}     # covered by the Census zip areas
+NO_ZIP = {"HK"}                     # one placeholder code for the whole territory
+PLACE_MAX_M = 30000
+# US zip areas (Census ZCTAs, public domain): a course gets the zip whose area
+# holds it, which the nearest postal code's centre often isn't.
+ZCTA_URL = "https://www2.census.gov/geo/tiger/GENZ2020/shp/cb_2020_us_zcta520_500k.zip"
 
 
 # MARK: Geometry (ported from OSMImporter.swift)
@@ -453,9 +471,171 @@ def scope(outline, center, index):
     return [f for f in candidates if any(distance(center, p) <= FALLBACK_RADIUS_M for p in f["_pts"])]
 
 
+# MARK: Places
+
+def download(url, path):
+    """Fetches url to path once; False if it can't."""
+    if os.path.exists(path):
+        return True
+    result = subprocess.run(["curl", "-sSfL", "--max-time", "600", "-A", USER_AGENT,
+                             "-o", path + ".part", url])
+    if result.returncode != 0:
+        print(f"   {url}: download failed", file=sys.stderr)
+        return False
+    os.replace(path + ".part", path)
+    return True
+
+
+class ZipAreas:
+    """Which Census ZCTA polygon holds a point. Reads the shapefile itself:
+    record boxes up front, a record's points only when a box matches."""
+
+    def __init__(self, folder):
+        self.boxes = []      # (offset, minlon, minlat, maxlon, maxlat)
+        self.codes = []
+        self.cells = {}
+        self.big = []
+        zipped = os.path.join(folder, "zcta.zip")
+        shp, dbf = os.path.join(folder, "zcta.shp"), os.path.join(folder, "zcta.dbf")
+        if not (os.path.exists(shp) and os.path.exists(dbf)):
+            if not download(ZCTA_URL, zipped):
+                return
+            try:
+                with zipfile.ZipFile(zipped) as z:
+                    for name in z.namelist():
+                        if name.endswith((".shp", ".dbf")):
+                            with z.open(name) as src, open(shp if name.endswith(".shp") else dbf, "wb") as out:
+                                shutil.copyfileobj(src, out)
+            except (zipfile.BadZipFile, OSError) as error:
+                print(f"   ZCTA: {error}", file=sys.stderr)
+                return
+        self.shp = open(shp, "rb")
+        data = self.shp.read()
+        pos = 100
+        while pos + 8 <= len(data):
+            length = struct.unpack(">i", data[pos + 4:pos + 8])[0] * 2
+            if struct.unpack("<i", data[pos + 8:pos + 12])[0] == 5:
+                self.boxes.append((pos + 8,) + struct.unpack("<4d", data[pos + 12:pos + 44]))
+            else:
+                self.boxes.append(None)
+            pos += 8 + length
+        with open(dbf, "rb") as fh:
+            head = fh.read(32)
+            count, header_len, record_len = struct.unpack("<IHH", head[4:12])
+            fields, offset = {}, 1
+            while True:
+                desc = fh.read(32)
+                if not desc or desc[0] == 0x0D:
+                    break
+                name = desc[:11].split(b"\0")[0].decode()
+                fields[name] = (offset, desc[16])
+                offset += desc[16]
+            fh.seek(header_len)
+            start, width = next(v for k, v in fields.items() if k.startswith("ZCTA5"))
+            for _ in range(count):
+                record = fh.read(record_len)
+                self.codes.append(record[start:start + width].decode().strip())
+        for i, box in enumerate(self.boxes):
+            if not box:
+                continue
+            x0, y0, x1, y1 = (math.floor(v * 2) for v in box[1:])
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > 400:
+                self.big.append(i)
+                continue
+            for cy in range(y0, y1 + 1):
+                for cx in range(x0, x1 + 1):
+                    self.cells.setdefault((cy, cx), []).append(i)
+
+    def _holds(self, i, lat, lon):
+        offset = self.boxes[i][0]
+        self.shp.seek(offset + 36)
+        parts_n, points_n = struct.unpack("<2i", self.shp.read(8))
+        parts = array.array("i", self.shp.read(4 * parts_n))
+        xy = array.array("d", self.shp.read(16 * points_n))
+        if sys.byteorder != "little":
+            parts.byteswap(); xy.byteswap()
+        inside = False
+        bounds = list(parts) + [points_n]
+        for k in range(parts_n):
+            a, b = bounds[k], bounds[k + 1]
+            for j in range(a, b - 1):
+                x1, y1, x2, y2 = xy[2 * j], xy[2 * j + 1], xy[2 * j + 2], xy[2 * j + 3]
+                if (y1 > lat) != (y2 > lat) and lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1):
+                    inside = not inside
+        return inside
+
+    def code(self, lat, lon):
+        for i in self.cells.get((math.floor(lat * 2), math.floor(lon * 2)), []) + self.big:
+            _, x0, y0, x1, y1 = self.boxes[i]
+            if x0 <= lon <= x1 and y0 <= lat <= y1 and self._holds(i, lat, lon):
+                return self.codes[i]
+        return None
+
+
+class Places:
+    """A point's town, state and zip: the US zip area holding it, else the
+    nearest GeoNames postal code (0.5° grid)."""
+
+    def __init__(self, raw_dir):
+        self.cells = {}
+        self.town = {}       # US zip -> GeoNames town name
+        folder = os.path.join(raw_dir, "places")
+        os.makedirs(folder, exist_ok=True)
+        self.areas = ZipAreas(folder)
+        for country in POSTAL_COUNTRIES:
+            path = os.path.join(folder, f"{country}.zip")
+            if not download(f"https://download.geonames.org/export/zip/{country}.zip", path):
+                continue
+            try:
+                with zipfile.ZipFile(path) as z, z.open(f"{country}.txt") as fh:
+                    for row in csv.reader(io.TextIOWrapper(fh, "utf-8"), delimiter="\t"):
+                        if len(row) < 11 or not row[9] or not row[10]:
+                            continue
+                        lat, lon = float(row[9]), float(row[10])
+                        state = row[4] if country == "US" else country   # "NY"; "PR"
+                        # Mexico's place names are neighbourhoods: use the city,
+                        # else the municipality.
+                        town = (row[7] or row[5] or row[2]) if country == "MX" else row[2]
+                        if country in ZIP_AREAS:
+                            self.town.setdefault(row[1], (town, state))
+                        zip_code = "" if country in NO_ZIP else row[1]
+                        key = (math.floor(lat * 2), math.floor(lon * 2))
+                        self.cells.setdefault(key, []).append((lat, lon, town, state, zip_code))
+            except (zipfile.BadZipFile, KeyError, OSError) as error:
+                print(f"   GeoNames {country}: {error}", file=sys.stderr)
+
+    def near(self, lat, lon):
+        code = self.areas.code(lat, lon)
+        if code and code in self.town:
+            town, state = self.town[code]
+            return (lat, lon, town, state, code)
+        best, best_d = None, PLACE_MAX_M
+        cy, cx = math.floor(lat * 2), math.floor(lon * 2)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for p in self.cells.get((cy + dy, cx + dx), ()):
+                    d = distance((lat, lon), (p[0], p[1]))
+                    if d < best_d:
+                        best, best_d = p, d
+        return best
+
+
+def course_place(tags, center, places, region):
+    """[city, state, zip]: the course's own OSM address where it has one,
+    else the nearest postal code's place, else just the country."""
+    near = places.near(*center) if places else None
+    city = tags.get("addr:city") or (near[2] if near else "")
+    # A US course's state is its region's; elsewhere the postal data's, or the country.
+    fallback = region[3:] if region.startswith("US-") else (near[3] if near else region.split("-")[0])
+    state = tags.get("addr:state") or fallback
+    zip_code = (tags.get("addr:postcode") or (near[4] if near else "")).split(";")[0].strip()
+    return [city, state, zip_code]
+
+
 def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached_only=False):
     edits = load_edits(edits_dir)
     courses = {}   # (type, id) -> outline
+    course_region = {}   # (type, id) -> region id
     features = {}  # id -> feature way
     for n, region in enumerate(regions, 1):
         t0 = time.time()
@@ -470,6 +650,7 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
                 key = (e["type"], e["id"])
                 if key not in courses:
                     courses[key] = e
+                    course_region[key] = region["id"]
                     added += 1
             elif e["type"] == "way" and tags.get("golf") in FEATURES:
                 features[e["id"]] = e
@@ -479,6 +660,7 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
             time.sleep(5)  # be gentle with the public server
 
     index = FeatureIndex(features.values())
+    places = Places(raw_dir)
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entries = []
     written = 0
@@ -503,7 +685,8 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
             edited += 1
         holes = len({n for f in kept if f["tags"].get("golf") == "hole"
                      for n in [hole_number(f["tags"])] if 1 <= n <= 36})
-        entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes])
+        place = course_place(outline.get("tags", {}), center, places, course_region[(kind, osm_id)])
+        entries.append([kind, osm_id, name, round(center[0], 6), round(center[1], 6), holes] + place)
 
         # Every course gets a file: the outline, its OpenStreetMap features as
         # fetched, and the edit. The app applies the edit itself, just as
@@ -525,8 +708,8 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
         "version": 1,
         "generated": generated,
         "regions": [r["id"] for r in regions],
-        "attribution": "© OpenStreetMap contributors, ODbL",
-        "fields": ["type", "id", "name", "lat", "lon", "holes"],
+        "attribution": "© OpenStreetMap contributors, ODbL; places © GeoNames, CC BY 4.0",
+        "fields": ["type", "id", "name", "lat", "lon", "holes", "city", "state", "zip"],
         "courses": entries,
     }
     with open(os.path.join(out_dir, "index.json"), "w") as fh:
@@ -535,7 +718,9 @@ def build(regions, out_dir, raw_dir, max_age_days, edits_dir, editor_dir, cached
         fh.write("Course data © OpenStreetMap contributors.\n"
                  "Available under the Open Database License (ODbL) 1.0: "
                  "https://opendatacommons.org/licenses/odbl/1-0/\n"
-                 "Source and corrections: https://www.openstreetmap.org\n")
+                 "Source and corrections: https://www.openstreetmap.org\n"
+                 "\nCity, state and zip in index.json: GeoNames (https://www.geonames.org),\n"
+                 "CC BY 4.0: https://creativecommons.org/licenses/by/4.0/\n")
     # The editor and the edits it saved are part of the site.
     for folder, name in ((editor_dir, "editor"), (edits_dir, "edits")):
         target = os.path.join(out_dir, name)
