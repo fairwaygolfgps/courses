@@ -31,7 +31,8 @@ python3 -m http.server 8765 -d site
 Then launch the app (Debug) with `-courseDataURL http://127.0.0.1:8765/`.
 
 One Overpass query per region, 5 s apart, retried with back-off when the
-server is busy. `.github/workflows/build.yml` runs it weekly and deploys to
+server is busy. `.github/workflows/build.yml` refetches OpenStreetMap every 3 months (the
+weekly runs in between only rebuild from the cache) and deploys to
 GitHub Pages.
 
 ## Regions

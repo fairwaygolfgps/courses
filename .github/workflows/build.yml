@@ -1,11 +1,15 @@
 # Builds Fairway's hosted course data and publishes it with GitHub Pages.
 #
-# - Mondays: refetches regions whose cached OpenStreetMap data is from last
-#   week, about 1½–2 hours. "Run workflow" with refresh refetches everything.
+# - Every 3 months: refetches regions whose cached OpenStreetMap data is
+#   older than 89 days, about 1½–2 hours. "Run workflow" with refresh
+#   refetches everything.
+# - The schedule still runs every Monday, but in between it fetches nothing
+#   and only rebuilds from the cache (a few minutes). That keeps the cache in
+#   use: GitHub drops caches not used for 7 days, and an editor save needs it.
 # - A push to edits/, editor/ or the build itself (an editor save, a fix): rebuilds from the
 #   cached data with the edits applied, a few minutes. It never queries
 #   OpenStreetMap; regions not cached yet are left out until the next full run.
-# - Regions fetched less than a week ago are reused, so a rerun after a
+# - Regions fetched less than 89 days ago are reused, so a rerun after a
 #   failure continues where it stopped.
 #
 # Nothing is committed by the build, so the repo history stays small.
@@ -14,7 +18,7 @@ name: Build course data
 
 on:
   schedule:
-    - cron: "0 6 * * 1"   # Mondays 06:00 UTC
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC (refetches every 3 months, see above)
   push:
     branches: [main]
     paths: ["edits/**", "editor/**", "build.py", ".github/workflows/build.yml"]
@@ -66,11 +70,11 @@ jobs:
           if [ "${{ github.event.inputs.refresh }}" = "true" ]; then
             MAX_AGE=0        # "Run workflow" with refresh: everything
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            MAX_AGE=6        # weekly: anything from last week's run
+            MAX_AGE=89       # every 3 months; other Mondays fetch nothing
           elif [ "${{ github.event_name }}" = "push" ]; then
             MAX_AGE=cached   # editor save: no OpenStreetMap queries at all
           else
-            MAX_AGE=7
+            MAX_AGE=89
           fi
           echo "Cache: ${{ steps.cache.outputs.cache-matched-key || 'none' }}, max age $MAX_AGE"
           if [ "$MAX_AGE" = "cached" ]; then
